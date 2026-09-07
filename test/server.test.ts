@@ -137,9 +137,12 @@ describe("HTTP catalogue", () => {
     expect(body).toContain("Pre-release · Web + APK");
     expect(body).toContain("Download APK");
     expect((await fetchApp(new Request(`http://test/play/test-game/${version}/`))).status).toBe(200);
+    const script = await fetchApp(new Request(`http://test/play/test-game/${version}/main.dart.js`));
+    expect(script.headers.get("cache-control")).toBe("no-store");
     const apk = await fetchApp(new Request(`http://test/downloads/test-game/${version}/apk`));
     expect(apk.status).toBe(200);
     expect(apk.headers.get("content-disposition")).toContain("test-game-1.2.4-debug.apk");
+    expect(apk.headers.get("cache-control")).toBe("no-store");
   });
 
   test("rejects path traversal and mutations", async () => {

@@ -151,7 +151,7 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
             "content-type": "application/vnd.android.package-archive",
             "content-length": String(file.size),
             "content-disposition": `attachment; filename="${apk.filename}"`,
-            "cache-control": "public, max-age=31536000, immutable",
+            "cache-control": version.manifest ? "public, max-age=31536000, immutable" : "no-store",
             "x-content-type-options": "nosniff",
           },
         });
@@ -176,6 +176,7 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
         const path = await existingRegularFileInside(contentRoot, `${contentPath}/${requested}`);
         const file = Bun.file(path);
         const headers = new Headers(playHeaders);
+        if (version.filesystemWeb) headers.set("cache-control", "no-store");
         headers.set("content-type", file.type || "application/octet-stream");
         if (requested === "index.html") {
           const base = `/play/${encodeURIComponent(slug)}/${encodeURIComponent(versionName)}/`;

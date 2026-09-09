@@ -2,155 +2,112 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import type { Catalogue } from "../src/model.ts";
+import { createCatalogueStore } from "../src/catalogue-store.ts";
+import { sha256File } from "../src/integrity.ts";
 import { createApp } from "../src/server.ts";
 
 let root = "";
 let fetchApp: (request: Request) => Promise<Response>;
+const source = "d".repeat(64);
+const token = "test-write-token";
 
 beforeAll(async () => {
-  root = await mkdtemp(join(tmpdir(), "gf-server-test-"));
-  const web = join(root, "web");
-  await mkdir(web);
-  await writeFile(join(web, "index.html"), '<!doctype html><base href="/"><script src="main.dart.js"></script>');
-  await writeFile(join(web, "main.dart.js"), "console.log('game')");
-  await writeFile(join(web, "flutter_bootstrap.js"), '_flutter.buildConfig = {"engineRevision":"x"};');
-  await writeFile(join(root, "game.apk"), "apk");
-  await writeFile(join(root, "icon.png"), "png");
-  await writeFile(join(root, "screenshot.png"), "png");
-  const catalogue: Catalogue = {
-    games: [{
-      slug: "test-game",
-      name: "Test Game",
-      status: "testing",
-      icon: { root: "repository", path: "icon.png" },
-      screenshot: { root: "repository", path: "screenshot.png" },
-      versions: [{
-        id: "1.2.3",
-        version: "1.2.3",
-        versionCode: 7,
-        lifecycle: "TESTING",
-        builtAt: "2026-01-01T12:30:00.000Z",
-        source: { kind: "repository", label: "Repository · main", branch: "main", reachable: true },
-        availability: "available",
-        manifest: {
-          schemaVersion: 1,
-          game: "test-game",
-          version: "1.2.3",
-          android: { versionCode: 7, packageName: "example.test" },
-          gitCommit: "c".repeat(40),
-          publishedAt: "2026-01-01T00:00:00Z",
-          web: { archiveSha256: "a".repeat(64), treeSha256: "d".repeat(64), contentPath: "web" },
-          apk: { sha256: "b".repeat(64), size: 3, path: "game.apk", filename: "test-game-1.2.3.apk" },
-        },
-      }, {
-        id: "1.2.4-worktree.feature-test-game.abcdef12",
-        version: "1.2.4",
-        versionCode: 8,
-        lifecycle: "FILESYSTEM_BUILD",
-        builtAt: "2026-01-02T12:30:00.000Z",
-        source: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game", registeredPath: root, reachable: true },
-        availability: "available",
-        filesystemWeb: {
-          modifiedAt: Date.parse("2026-01-02T12:30:00.000Z"),
-          repositoryRoot: root,
-          archivePath: ".gf/artifacts/test-game/source/web/web-release.tar.gz",
-          archiveSha256: "e".repeat(64),
-          contentPath: "web",
-          sourceSha256: "f".repeat(64),
-          origin: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game", registeredPath: root, reachable: true },
-        },
-        filesystemApk: {
-          modifiedAt: Date.parse("2026-01-02T12:30:00.000Z"),
-          repositoryRoot: root,
-          path: "game.apk",
-          sha256: "b".repeat(64),
-          size: 3,
-          filename: "test-game-1.2.4-debug.apk",
-          sourceSha256: "f".repeat(64),
-          packageName: "example.test",
-          origin: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game", registeredPath: root, reachable: true },
-        },
-      }],
-    }],
-    issueUrl: "https://github.com/example/repo/issues/new",
-  };
-  fetchApp = await createApp({ repoRoot: root, catalogueRoot: root, runtimeRoot: root, catalogue });
+  root = await mkdtemp(join(tmpdir(), "catalogue-server-test-"));
+  const data = join(root, "data");
+  const store = await createCatalogueStore(data);
+  await store.declareBuild("test-game", source, {
+    schemaVersion: 1,
+    version: "1.2.3",
+    versionCode: 7,
+    builtAt: "2026-09-09T12:00:00Z",
+    game: { name: "Test Game", status: "testing", packageName: "example.test.game" },
+  });
+  const webRoot = join(root, "web-source", "web");
+  await mkdir(webRoot, { recursive: true });
+  await writeFile(join(webRoot, "index.html"), '<!doctype html><base href="/"><script src="main.dart.js"></script>');
+  await writeFile(join(webRoot, "main.dart.js"), "console.log('game')");
+  await writeFile(join(webRoot, "flutter_bootstrap.js"), "_flutter.buildConfig = {};");
+  await writeFile(join(webRoot, "version.json"), JSON.stringify({ app_name: "Test Game", version: "1.2.3", build_number: 7 }));
+  const archive = join(root, "web-release.tar.gz");
+  const tar = Bun.spawnSync(["tar", "-czf", archive, "-C", join(root, "web-source"), "web"], { stderr: "pipe" });
+  if (tar.exitCode !== 0) throw new Error(tar.stderr.toString());
+  await store.publishWeb("test-game", source, { path: archive, sha256: await sha256File(archive), size: Bun.file(archive).size });
+  fetchApp = await createApp({ dataRoot: data, store, writeToken: token });
 });
 
 afterAll(async () => rm(root, { recursive: true, force: true }));
 
 describe("HTTP catalogue", () => {
-  test("handles the browser favicon probe without a console-visible 404", async () => {
-    const response = await fetchApp(new Request("http://test/favicon.ico"));
-    expect(response.status).toBe(204);
-  });
-
-  test("renders the tester page and origin-derived issue action", async () => {
-    const response = await fetchApp(new Request("http://test/games/test-game/versions/1.2.3"));
+  test("renders a stored build with removal and disabled Google Play actions", async () => {
+    const response = await fetchApp(new Request(`http://test/games/test-game/builds/${source}`));
     const body = await response.text();
     expect(response.status).toBe(200);
     expect(body).toContain("Test Game");
-    expect(body).toContain("https://github.com/example/repo/issues/new");
-    expect(body).toContain("Download APK");
-    expect(body).toContain('src="/games/test-game/icon"');
-    expect(body).toContain('datetime="2026-01-01T00:00:00Z"');
-    expect(body).toContain('href="/play/test-game/1.2.3/" target="_blank"');
-    expect(body).toContain("Open in new window");
+    expect(body).toContain("Remove artifact");
+    expect(body).toContain("Publish to Google Play");
+    expect(body).toContain("qualified signed Android App Bundle");
   });
 
-  test("serves the repository-owned game icon", async () => {
-    const response = await fetchApp(new Request("http://test/games/test-game/icon"));
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe("image/png");
-  });
-
-  test("serves a declared game screenshot without using it on the compact catalogue home", async () => {
-    const page = await fetchApp(new Request("http://test/"));
-    expect(await page.text()).not.toContain('src="/games/test-game/screenshot"');
-    const response = await fetchApp(new Request("http://test/games/test-game/screenshot"));
-    expect(response.status).toBe(200);
-    expect(response.headers.get("content-type")).toBe("image/png");
-  });
-
-  test("rewrites the Flutter base path to the selected semantic version", async () => {
-    const response = await fetchApp(new Request("http://test/play/test-game/1.2.3/"));
-    expect(await response.text()).toContain('<base href="/play/test-game/1.2.3/">');
-  });
-
-  test("keeps Flutter engine resources local", async () => {
-    const response = await fetchApp(new Request("http://test/play/test-game/1.2.3/flutter_bootstrap.js"));
-    expect(await response.text()).toContain('_flutter.buildConfig = {"useLocalCanvasKit":true,');
-  });
-
-  test("allows only Flutter's font fallback host beyond the game origin", async () => {
-    const response = await fetchApp(new Request("http://test/play/test-game/1.2.3/"));
-    const policy = response.headers.get("content-security-policy") ?? "";
-    expect(policy).toContain("connect-src 'self' https://fonts.gstatic.com");
-    expect(policy).toContain("font-src 'self' https://fonts.gstatic.com data:");
-    expect(policy).not.toContain("https://fonts.googleapis.com");
-  });
-
-  test("serves a filesystem-only web version without an APK manifest", async () => {
-    const version = "1.2.4-worktree.feature-test-game.abcdef12";
-    const page = await fetchApp(new Request(`http://test/games/test-game/versions/${version}`));
-    const body = await page.text();
+  test("serves immutable web content from catalogue storage", async () => {
+    const page = await fetchApp(new Request(`http://test/play/test-game/${source}/`));
     expect(page.status).toBe(200);
-    expect(body).toContain("Web + APK");
-    expect(body).toContain("feature/test-game");
-    expect(body).toContain("Web + APK");
-    expect(body).toContain("Download APK");
-    expect((await fetchApp(new Request(`http://test/play/test-game/${version}/`))).status).toBe(200);
-    const script = await fetchApp(new Request(`http://test/play/test-game/${version}/main.dart.js`));
-    expect(script.headers.get("cache-control")).toBe("no-store");
-    const apk = await fetchApp(new Request(`http://test/downloads/test-game/${version}/apk`));
-    expect(apk.status).toBe(200);
-    expect(apk.headers.get("content-disposition")).toContain("test-game-1.2.4-debug.apk");
-    expect(apk.headers.get("cache-control")).toBe("no-store");
+    expect(await page.text()).toContain(`<base href="/play/test-game/${source}/">`);
+    const script = await fetchApp(new Request(`http://test/play/test-game/${source}/main.dart.js`));
+    expect(script.status).toBe(200);
+    expect(script.headers.get("cache-control")).toContain("immutable");
+    const head = await fetchApp(new Request(`http://test/play/test-game/${source}/main.dart.js`, { method: "HEAD" }));
+    expect(Number(head.headers.get("content-length"))).toBeGreaterThan(0);
+    expect(await head.text()).toBe("");
   });
 
-  test("rejects path traversal and mutations", async () => {
-    expect((await fetchApp(new Request("http://test/play/test-game/1.2.3/%2e%2e/secret"))).status).toBe(404);
-    expect((await fetchApp(new Request("http://test/", { method: "POST" }))).status).toBe(405);
+  test("exposes JSON reads and protects mutations with the write token", async () => {
+    const listing = await fetchApp(new Request("http://test/api/v1/games"));
+    expect((await listing.json() as { games: unknown[] }).games).toHaveLength(1);
+    const denied = await fetchApp(new Request(`http://test/api/v1/games/test-game/builds/${source}`, { method: "DELETE" }));
+    expect(denied.status).toBe(401);
+  });
+
+  test("declares and streams a Games Factory web artifact through HTTP", async () => {
+    const uploadedSource = "e".repeat(64);
+    const authorization = { authorization: `Bearer ${token}` };
+    const declared = await fetchApp(new Request(`http://test/api/v1/games/test-game/builds/${uploadedSource}`, {
+      method: "PUT",
+      headers: { ...authorization, "content-type": "application/json" },
+      body: JSON.stringify({
+        schemaVersion: 1,
+        version: "2.0.0",
+        versionCode: 8,
+        builtAt: "2026-09-10T12:00:00Z",
+        game: { name: "Test Game", status: "testing", packageName: "example.test.game" },
+      }),
+    }));
+    expect(declared.status).toBe(201);
+
+    const webRoot = join(root, "uploaded-web-source", "web");
+    await mkdir(webRoot, { recursive: true });
+    await writeFile(join(webRoot, "index.html"), '<!doctype html><base href="/">');
+    await writeFile(join(webRoot, "main.dart.js"), "console.log('uploaded')");
+    await writeFile(join(webRoot, "flutter_bootstrap.js"), "_flutter.buildConfig = {};");
+    await writeFile(join(webRoot, "version.json"), JSON.stringify({ app_name: "Test Game", version: "2.0.0", build_number: 8 }));
+    const archive = join(root, "uploaded-web-release.tar.gz");
+    const tar = Bun.spawnSync(["tar", "-czf", archive, "-C", join(root, "uploaded-web-source"), "web"], { stderr: "pipe" });
+    if (tar.exitCode !== 0) throw new Error(tar.stderr.toString());
+    const sha256 = await sha256File(archive);
+    const uploaded = await fetchApp(new Request(`http://test/api/v1/games/test-game/builds/${uploadedSource}/web`, {
+      method: "PUT",
+      headers: { ...authorization, "x-checksum-sha256": sha256, "content-type": "application/gzip" },
+      body: await Bun.file(archive).arrayBuffer(),
+    }));
+    expect(uploaded.status).toBe(201);
+    expect((await fetchApp(new Request(`http://test/play/test-game/${uploadedSource}/`))).status).toBe(200);
+  });
+
+  test("removes a build through the authenticated HTTP interface", async () => {
+    const response = await fetchApp(new Request(`http://test/api/v1/games/test-game/builds/${source}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${token}` },
+    }));
+    expect(response.status).toBe(204);
+    expect((await fetchApp(new Request(`http://test/games/test-game/builds/${source}`))).status).toBe(404);
   });
 });

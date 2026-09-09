@@ -1,4 +1,5 @@
 node_modules/
 .runtime/
 .catalogue/
+data/
 *.log

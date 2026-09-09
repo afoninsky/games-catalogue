@@ -4,27 +4,22 @@ services:
       context: .
       dockerfile: Dockerfile
     environment:
-      GF_REPO_ROOT: /repo
-      GF_WORKTREES_ROOT: /worktrees
-      GF_WORKTREES_HOST_ROOT: ${GF_WORKTREES_HOST_ROOT:-/home/codex/projects}
+      CATALOGUE_DATA_ROOT: /data
+      CATALOGUE_WRITE_TOKEN: ${CATALOGUE_WRITE_TOKEN:-}
       HOST: 0.0.0.0
       PORT: "8080"
     ports:
-      - "${GF_CATALOGUE_BIND_ADDRESS:-127.0.0.1}:8080:8080"
+      - "${CATALOGUE_BIND_ADDRESS:-127.0.0.1}:8080:8080"
     volumes:
-      - type: bind
-        source: ${GF_PRIMARY_REPO_HOST_ROOT:-../games-factory}
-        target: /repo
-        read_only: true
-      - type: bind
-        source: ${GF_WORKTREES_HOST_ROOT:-..}
-        target: /worktrees
-        read_only: true
+      - catalogue-data:/data
     read_only: true
     tmpfs:
-      - /tmp:size=2g,mode=1777
+      - /tmp:size=64m,mode=1777
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+
+volumes:
+  catalogue-data:

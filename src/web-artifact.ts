@@ -1,23 +1,11 @@
-import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { sha256File } from "./integrity.ts";
-import { isSemver, isSha256 } from "./paths.ts";
+import { isSemver } from "./paths.ts";
 
 export interface WebVersionMetadata {
   appName: string;
   version: string;
   versionCode: number;
-}
-
-const sidecarVerificationCache = new Map<string, { fingerprint: string; sha256: string }>();
-
-async function artifactFingerprint(path: string): Promise<string> {
-  const [artifact, sidecar] = await Promise.all([
-    stat(path, { bigint: true }),
-    stat(`${path}.sha256`, { bigint: true }),
-  ]);
-  return [artifact.dev, artifact.ino, artifact.size, artifact.mtimeNs, artifact.ctimeNs,
-    sidecar.dev, sidecar.ino, sidecar.size, sidecar.mtimeNs, sidecar.ctimeNs].join(":");
 }
 
 function run(command: string[]): string {
@@ -28,22 +16,10 @@ function run(command: string[]): string {
   return result.stdout.toString();
 }
 
-export async function verifyArtifactSidecar(path: string): Promise<string> {
-  const fingerprint = await artifactFingerprint(path);
-  const cached = sidecarVerificationCache.get(path);
-  if (cached?.fingerprint === fingerprint) return cached.sha256;
-  const actual = await sha256File(path);
-  const expected = (await readFile(`${path}.sha256`, "utf8")).trim().split(/\s+/)[0];
-  if (!expected || !isSha256(expected) || expected !== actual) {
-    throw new Error("web archive checksum mismatch");
-  }
-  sidecarVerificationCache.set(path, { fingerprint, sha256: actual });
-  return actual;
-}
-
 export function validateWebArchive(path: string): void {
   const entries = run(["tar", "-tzf", path]).split("\n").filter(Boolean);
   if (entries.length === 0) throw new Error("web archive is empty");
+  if (entries.length > 20_000) throw new Error("web archive contains too many entries");
   for (const entry of entries) {
     const normalized = entry.replace(/^\.\//, "");
     if (!(normalized === "web" || normalized === "web/" || normalized.startsWith("web/"))) {
@@ -53,8 +29,15 @@ export function validateWebArchive(path: string): void {
       throw new Error(`web archive path is unsafe: ${entry}`);
     }
   }
+  let expandedBytes = 0;
   for (const line of run(["tar", "-tvzf", path]).split("\n").filter(Boolean)) {
     if (line[0] !== "-" && line[0] !== "d") throw new Error("web archive contains a link or special file");
+    const size = line.match(/^\S+\s+\S+\s+(\d+)\s+/)?.[1];
+    if (!size) throw new Error("web archive listing is invalid");
+    expandedBytes += Number(size);
+    if (!Number.isSafeInteger(expandedBytes) || expandedBytes > 2 * 1024 * 1024 * 1024) {
+      throw new Error("web archive expands beyond the 2 GiB limit");
+    }
   }
   for (const required of ["web/index.html", "web/flutter_bootstrap.js", "web/main.dart.js", "web/version.json"]) {
     if (!entries.includes(required)) throw new Error(`web archive is missing ${required}`);

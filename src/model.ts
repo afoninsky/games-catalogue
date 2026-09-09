@@ -1,26 +1,3 @@
-export interface PublishedManifest {
-  schemaVersion: 1;
-  game: string;
-  version: string;
-  android: {
-    versionCode: number;
-    packageName: string;
-  };
-  gitCommit: string;
-  publishedAt: string;
-  web: {
-    archiveSha256: string;
-    treeSha256: string;
-    contentPath: string;
-  };
-  apk: {
-    sha256: string;
-    size: number;
-    path: string;
-    filename: string;
-  };
-}
-
 export interface ChangeEntry {
   hash: string;
   subject: string;
@@ -28,68 +5,77 @@ export interface ChangeEntry {
   date: string;
 }
 
-export interface FilesystemWebArtifact {
-  modifiedAt: number;
-  repositoryRoot: string;
-  archivePath: string;
-  archiveSha256: string;
-  contentPath: string;
-  sourceSha256: string;
-  origin: ArtifactOrigin;
+export interface GameDescriptor {
+  name: string;
+  status: string;
+  packageName?: string;
+  issueUrl?: string;
 }
 
-export interface FilesystemApkArtifact {
-  modifiedAt: number;
-  repositoryRoot: string;
-  path: string;
+export interface BuildDeclaration {
+  schemaVersion: 1;
+  version: string;
+  versionCode: number;
+  builtAt: string;
+  gitCommit?: string;
+  sourceLabel?: string;
+  game: GameDescriptor;
+  changes?: ChangeEntry[];
+}
+
+export interface GamesFactoryApkReceipt {
+  schemaVersion: 1;
+  kind: "games-factory-debug-apk-host-qualification";
+  game: string;
+  sourceSha256: string;
+  artifactPath: string;
+  artifactSha256: string;
+  package: string;
+  versionName: string;
+  versionCode: number;
+  qualifiedAt: string;
+  [key: string]: unknown;
+}
+
+export interface StoredWebArtifact {
   sha256: string;
   size: number;
-  filename: string;
-  sourceSha256: string;
-  packageName: string;
-  origin: ArtifactOrigin;
+  archivePath: string;
+  contentPath: string;
+  uploadedAt: string;
 }
 
-export interface ArtifactOrigin {
-  kind: "repository" | "worktree";
-  label: string;
-  branch?: string;
-  registeredPath?: string;
-  reachable: boolean;
-}
-
-export interface CatalogueAsset {
-  root: "repository" | "runtime" | "catalogue";
+export interface StoredApkArtifact {
+  sha256: string;
+  size: number;
   path: string;
-  repositoryRoot?: string;
+  filename: string;
+  packageName: string;
+  uploadedAt: string;
 }
 
 export interface CatalogueVersion {
   id: string;
+  sourceSha256: string;
   version: string;
   versionCode: number;
-  lifecycle: string;
+  builtAt: string;
   gitCommit?: string;
-  manifest?: PublishedManifest;
-  filesystemWeb?: FilesystemWebArtifact;
-  filesystemApk?: FilesystemApkArtifact;
-  knownPlatforms?: Array<"web" | "apk">;
-  builtAt?: string;
-  source: ArtifactOrigin;
-  availability: "available" | "unpublished" | "quarantined" | "unreachable";
-  problem?: string;
+  sourceLabel?: string;
+  changes: ChangeEntry[];
+  web?: StoredWebArtifact;
+  apk?: StoredApkArtifact;
 }
 
 export interface CatalogueGame {
   slug: string;
   name: string;
   status: string;
-  icon?: CatalogueAsset;
-  screenshot?: CatalogueAsset;
+  packageName?: string;
+  issueUrl?: string;
   versions: CatalogueVersion[];
 }
 
 export interface Catalogue {
   games: CatalogueGame[];
-  issueUrl?: string;
 }

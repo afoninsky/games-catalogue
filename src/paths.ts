@@ -48,7 +48,3 @@ export async function existingRegularFileInside(root: string, candidate: string)
   }
   return canonicalFile;
 }
-
-export function posixCataloguePath(...parts: string[]): string {
-  return parts.join("/");
-}

@@ -6,7 +6,7 @@ function escapeHtml(value: string): string {
   })[character] ?? character);
 }
 
-function icon(name: "game" | "download" | "bug" | "expand" | "reload" | "external" | "arrow" | "branch"): string {
+function icon(name: "game" | "download" | "bug" | "expand" | "reload" | "external" | "arrow" | "trash" | "store"): string {
   const paths = {
     game: '<path d="M8 8h8l3 5v4a2 2 0 0 1 -2 2h-1l-2 -2h-4l-2 2h-1a2 2 0 0 1 -2 -2v-4l3 -5"/><path d="M9 12v3"/><path d="M7.5 13.5h3"/><path d="M15 13.5v.01"/><path d="M17 12.5v.01"/>',
     download: '<path d="M12 3v12"/><path d="M8 11l4 4l4 -4"/><path d="M5 21h14"/>',
@@ -15,13 +15,13 @@ function icon(name: "game" | "download" | "bug" | "expand" | "reload" | "externa
     reload: '<path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/>',
     external: '<path d="M14 4h6v6"/><path d="M10 14l10 -10"/><path d="M20 14v5a1 1 0 0 1 -1 1h-14a1 1 0 0 1 -1 -1v-14a1 1 0 0 1 1 -1h5"/>',
     arrow: '<path d="M5 12h14"/><path d="M13 6l6 6l-6 6"/>',
-    branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1 -9 9"/>',
+    trash: '<path d="M4 7h16"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M5 7l1 14h12l1 -14"/><path d="M9 7v-3h6v3"/>',
+    store: '<path d="M4 10h16"/><path d="M5 10l1 -6h12l1 6"/><path d="M6 10v10h12v-10"/><path d="M9 14h6"/>',
   };
   return `<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
 }
 
 function gameArtwork(game: CatalogueGame, className: string): string {
-  if (game.icon) return `<img class="${className}" src="/games/${encodeURIComponent(game.slug)}/icon" alt="">`;
   return `<span class="${className} game-monogram-fallback" aria-hidden="true">${escapeHtml(game.name.slice(0, 1).toUpperCase())}</span>`;
 }
 
@@ -33,34 +33,38 @@ function dateTime(value?: string, empty = "Date unavailable"): string {
   return `<time datetime="${escapeHtml(value)}" data-local-date-time>${escapeHtml(fallback)}</time>`;
 }
 
-function releaseDate(version: CatalogueVersion): string | undefined {
-  return version.manifest?.publishedAt ?? version.builtAt;
-}
-
 function platforms(version: CatalogueVersion): Array<"web" | "apk"> {
-  return [
-    version.manifest || version.filesystemWeb || version.knownPlatforms?.includes("web") ? "web" : undefined,
-    version.manifest || version.filesystemApk || version.knownPlatforms?.includes("apk") ? "apk" : undefined,
-  ].filter((value): value is "web" | "apk" => Boolean(value));
+  return [version.web ? "web" : undefined, version.apk ? "apk" : undefined]
+    .filter((value): value is "web" | "apk" => Boolean(value));
 }
 
 function availabilityLabel(version: CatalogueVersion): string {
-  if (!version.source.reachable || version.availability === "unreachable") return "Unavailable";
-  if (version.availability === "quarantined") return "Quarantined";
   const available = platforms(version);
   if (available.length === 2) return "Web + APK";
-  if (available[0] === "web") return "Web only";
-  if (available[0] === "apk") return "APK only";
-  return "Not published";
+  if (available.length === 0) return "No artifact";
+  return available[0] === "web" ? "Web only" : "APK only";
 }
 
-function sourceName(version: CatalogueVersion): string | undefined {
-  if (version.source.kind !== "worktree") return undefined;
-  return version.source.branch ?? version.source.label.replace(/^Worktree\s*·\s*/, "");
+function newestBuild(game: CatalogueGame): CatalogueVersion | undefined {
+  return [...game.versions].sort((left, right) => {
+    const byBuildTime = Date.parse(right.builtAt) - Date.parse(left.builtAt);
+    return Number.isNaN(byBuildTime) || byBuildTime === 0 ? right.versionCode - left.versionCode : byBuildTime;
+  })[0];
+}
+
+function buildTimestamp(version?: CatalogueVersion): number {
+  const timestamp = Date.parse(version?.builtAt ?? "");
+  return Number.isNaN(timestamp) ? 0 : timestamp;
+}
+
+function gameAccent(slug: string): string {
+  const accents = ["coral", "violet", "aqua", "citrus", "rose"];
+  const hash = [...slug].reduce((value, character) => (value * 31 + character.charCodeAt(0)) >>> 0, 0);
+  return accents[hash % accents.length] ?? accents[0]!;
 }
 
 function brand(): string {
-  return `<a class="brand" href="/">${icon("game")}<span>Game Factory<small>Build catalogue</small></span></a>`;
+  return `<a class="brand" href="/">${icon("game")}<span>Game Factory<small>Artifact catalogue</small></span></a>`;
 }
 
 function document(content: string, title: string, layoutClass: string): string {
@@ -79,87 +83,105 @@ function document(content: string, title: string, layoutClass: string): string {
 }
 
 function releaseNavigation(game: CatalogueGame, selected: CatalogueVersion): string {
-  return game.versions.map((version) => {
-    const worktree = sourceName(version);
-    const unavailable = !version.source.reachable || version.availability === "unreachable";
-    return `<a class="release-entry${version.id === selected.id ? " active" : ""}${unavailable ? " unavailable" : ""}" href="/games/${encodeURIComponent(game.slug)}/versions/${encodeURIComponent(version.id)}" ${version.id === selected.id ? 'aria-current="page"' : ""}>
+  return game.versions.map((version) => `<a class="release-entry${version.id === selected.id ? " active" : ""}" href="/games/${encodeURIComponent(game.slug)}/builds/${version.id}" ${version.id === selected.id ? 'aria-current="page"' : ""}>
       <span class="release-entry-top"><strong>v${escapeHtml(version.version)}</strong><span>${availabilityLabel(version)}</span></span>
-      <span class="release-entry-time">${dateTime(releaseDate(version))}</span>
-      ${worktree ? `<span class="release-entry-worktree">${icon("branch")}${escapeHtml(worktree)}</span>` : ""}
-    </a>`;
-  }).join("");
+      <span class="release-entry-time">${dateTime(version.builtAt)}</span>
+      ${version.sourceLabel ? `<span class="release-entry-source">${escapeHtml(version.sourceLabel)}</span>` : ""}
+      <span class="release-entry-source"><code>${escapeHtml(version.sourceSha256.slice(0, 12))}</code></span>
+    </a>`).join("");
 }
 
 function gameShell(game: CatalogueGame, selected: CatalogueVersion, content: string): string {
   const navigation = releaseNavigation(game, selected);
   return document(`<div class="game-layout">
-    <aside class="release-sidebar" aria-label="Releases">
+    <aside class="release-sidebar" aria-label="Builds">
       ${brand()}
-      <div class="release-sidebar-heading"><span>${escapeHtml(game.name)}</span><strong>Releases</strong></div>
+      <div class="release-sidebar-heading"><span>${escapeHtml(game.name)}</span><strong>Builds</strong></div>
       <nav>${navigation}</nav>
-      <div class="sidebar-foot"><span class="status-dot"></span>Updates every minute</div>
+      <div class="sidebar-foot"><span class="status-dot"></span>Persistent catalogue storage</div>
     </aside>
     <main class="catalogue-main">
       <a class="mobile-home" href="/">${icon("arrow")} All games</a>
-      <details class="mobile-releases">
-        <summary><span>v${escapeHtml(selected.version)}</span><small>${availabilityLabel(selected)}</small></summary>
-        <nav>${navigation}</nav>
-      </details>
+      <details class="mobile-releases"><summary><span>v${escapeHtml(selected.version)}</span><small>${availabilityLabel(selected)}</small></summary><nav>${navigation}</nav></details>
       ${content}
     </main>
   </div>`, `${game.name} · v${selected.version}`, "game-document");
 }
 
 export function renderHome(catalogue: Catalogue): string {
-  const games = catalogue.games.map((game) => {
-    const latest = game.versions[0];
-    const unavailable = latest && (!latest.source.reachable || latest.availability === "unreachable");
-    const release = latest
-      ? `<span class="game-release"><small>Latest release</small><strong>v${escapeHtml(latest.version)}</strong></span><span class="game-release-date"><small>${latest.manifest ? "Released" : "Built"}</small>${dateTime(releaseDate(latest))}</span>`
-      : `<span class="game-release empty"><small>Latest release</small><strong>No builds</strong></span>`;
-    const href = latest ? `/games/${encodeURIComponent(game.slug)}/versions/${encodeURIComponent(latest.id)}` : `/games/${encodeURIComponent(game.slug)}`;
-    return `<article class="game-row${unavailable ? " unavailable" : ""}"><a class="game-row-link" href="${href}">
-      <span class="game-row-identity">${gameArtwork(game, "game-list-icon")}<span><strong>${escapeHtml(game.name)}</strong><small>${escapeHtml(game.status)}</small></span></span>
-      ${release}${unavailable ? '<span class="game-availability">Unavailable</span>' : ""}<span class="game-open">Open game ${icon("arrow")}</span>
-    </a></article>`;
-  }).join("");
-  return document(`<main class="home-main"><header class="home-header">${brand()}<div><p class="eyebrow">Test bench</p><h1>Playable builds, in order.</h1><p>Open the latest release or step back through any retained build.</p></div></header><section class="game-list" aria-label="Games">${games || '<div class="empty-state"><h2>No games discovered</h2><p>Build a game to add it to the catalogue.</p></div>'}</section></main>`, "Games catalogue", "home-document");
+  const totalBuilds = catalogue.games.reduce((count, game) => count + game.versions.length, 0);
+  const games = catalogue.games
+    .map((game) => ({ game, latest: newestBuild(game) }))
+    .sort((left, right) => buildTimestamp(right.latest) - buildTimestamp(left.latest))
+    .map(({ game, latest }) => {
+      const accent = gameAccent(game.slug);
+      const body = `<div class="game-card-visual">
+          <span class="artifact-state"><span></span>${latest ? "Build ready" : "Awaiting build"}</span>
+          ${gameArtwork(game, "game-card-monogram")}
+          <span class="cartridge-line line-one"></span><span class="cartridge-line line-two"></span>
+          <strong class="version-stamp">${latest ? `v${escapeHtml(latest.version)}` : "No release"}</strong>
+        </div>
+        <div class="game-card-body">
+          <header><div><p class="eyebrow">${escapeHtml(game.status)}</p><h2>${escapeHtml(game.name)}</h2></div><span class="game-arrow">${icon("arrow")}</span></header>
+          <div class="platform-list">${latest ? platforms(latest).map((platform) => `<span>${platform === "web" ? "Web build" : "Android APK"}</span>`).join("") || "<span>Metadata only</span>" : "<span>No artifacts</span>"}</div>
+          <dl class="game-card-meta"><div><dt>Built</dt><dd>${dateTime(latest?.builtAt, "Not yet")}</dd></div><div><dt>Build</dt><dd>${latest ? escapeHtml(String(latest.versionCode)) : "—"}</dd></div></dl>
+          <footer><span>${latest?.sourceLabel ? escapeHtml(latest.sourceLabel) : "Games Factory"}</span><code>${latest ? escapeHtml(latest.sourceSha256.slice(0, 10)) : "—"}</code></footer>
+        </div>`;
+      const content = latest
+        ? `<a class="game-card-link" href="/games/${encodeURIComponent(game.slug)}/builds/${latest.id}">${body}</a>`
+        : `<div class="game-card-link game-card-disabled">${body}</div>`;
+      return `<article class="game-card accent-${accent}" data-game-card data-name="${escapeHtml(game.name.toLocaleLowerCase())}" data-built-at="${escapeHtml(latest?.builtAt ?? "")}">${content}</article>`;
+    }).join("");
+  const gameLabel = `${catalogue.games.length} ${catalogue.games.length === 1 ? "game" : "games"}`;
+  const buildLabel = `${totalBuilds} ${totalBuilds === 1 ? "build" : "builds"}`;
+  return document(`<div class="home-layout">
+    <aside class="home-sidebar">
+      ${brand()}
+      <div class="home-sidebar-heading"><p class="eyebrow">Catalogue</p><strong>Games</strong><span>${gameLabel}<br>${buildLabel}</span></div>
+      <div class="home-rail-art" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+      <div class="sidebar-foot"><span class="status-dot"></span>Persistent catalogue storage</div>
+    </aside>
+    <main class="home-workspace">
+      <header class="home-toolbar"><div><p class="eyebrow">Game library</p><h1>Games</h1><p>${gameLabel} · ${buildLabel}</p></div>
+        <label class="sort-control"><span>Sort by</span><select id="game-sort"><option value="newest" selected>Newest build</option><option value="oldest">Oldest build</option><option value="name-asc">Name A–Z</option><option value="name-desc">Name Z–A</option></select></label>
+      </header>
+      <section class="game-grid" id="game-list" aria-label="Games">${games || '<div class="empty-state"><h2>No artifacts published</h2><p>Publish a Games Factory build through the catalogue HTTP interface.</p></div>'}</section>
+    </main>
+  </div>`, "Games catalogue", "home-document");
 }
 
 function renderChanges(changes: ChangeEntry[], version: CatalogueVersion): string {
-  if (!version.gitCommit) return `<div class="empty-state"><h3>No Git commit is linked</h3><p>This build has no revision for its history.</p></div>`;
-  if (changes.length === 0) return `<div class="empty-state"><h3>No game-specific commits found</h3><p>The build points to <code>${escapeHtml(version.gitCommit.slice(0, 12))}</code>.</p></div>`;
+  if (changes.length === 0) return `<div class="empty-state"><h3>No changes supplied</h3><p>This build is identified by <code>${escapeHtml(version.sourceSha256.slice(0, 12))}</code>.</p></div>`;
   return `<ol class="change-list">${changes.map((change) => `<li><span class="commit-mark"></span><div><strong>${escapeHtml(change.subject)}</strong><p><code>${escapeHtml(change.hash.slice(0, 8))}</code> · ${escapeHtml(change.author)} · ${dateTime(change.date)}</p></div></li>`).join("")}</ol>`;
 }
 
-export function renderGame(catalogue: Catalogue, game: CatalogueGame, selected: CatalogueVersion, changes: ChangeEntry[]): string {
+export function renderGame(_catalogue: Catalogue, game: CatalogueGame, selected: CatalogueVersion, changes: ChangeEntry[]): string {
   const availablePlatforms = platforms(selected);
-  const webAvailable = selected.source.reachable && selected.availability === "available" && Boolean(selected.manifest || selected.filesystemWeb);
-  const apkKnown = availablePlatforms.includes("apk");
-  const apkAvailable = selected.source.reachable && Boolean(selected.manifest || selected.filesystemApk);
-  const issue = catalogue.issueUrl
-    ? `<a class="btn btn-outline-secondary" href="${escapeHtml(catalogue.issueUrl)}" target="_blank" rel="noopener noreferrer">${icon("bug")} Report a bug</a>`
-    : `<button class="btn btn-outline-secondary" disabled title="Git origin is not a supported GitHub repository">${icon("bug")} Report a bug</button>`;
-  const download = apkAvailable
-    ? `<a class="btn btn-primary" href="/downloads/${encodeURIComponent(game.slug)}/${encodeURIComponent(selected.id)}/apk">${icon("download")} Download APK</a>`
-    : apkKnown ? `<button class="btn btn-primary" disabled title="The source worktree is unavailable">${icon("download")} Download APK</button>` : "";
-  const tags = [game.status, selected.source.kind === "worktree" ? "Worktree" : "Published", ...availablePlatforms.map((platform) => platform === "web" ? "Web build" : "Android APK"), `Build ${selected.versionCode}`, selected.gitCommit?.slice(0, 8)].filter((value): value is string => Boolean(value));
-  const separateWindow = webAvailable
-    ? `<a class="new-window-link" href="/play/${encodeURIComponent(game.slug)}/${encodeURIComponent(selected.id)}/" target="_blank" rel="noopener noreferrer" title="Open game in a separate window">${icon("external")} Open in new window</a>`
+  const download = selected.apk
+    ? `<a class="btn btn-primary" href="/downloads/${encodeURIComponent(game.slug)}/${selected.id}/apk">${icon("download")} Download APK</a>`
     : "";
-  const player = webAvailable
-    ? `<iframe id="game-player" title="Play ${escapeHtml(game.name)} version ${escapeHtml(selected.version)}" src="/play/${encodeURIComponent(game.slug)}/${encodeURIComponent(selected.id)}/" sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-downloads"></iframe>`
-    : `<div class="player-unavailable"><span class="unavailable-icon">!</span><h2>Browser build unavailable</h2><p>${escapeHtml(selected.problem ?? (selected.filesystemApk ? "The verified APK is ready, but this release has no web build." : "No verified browser build is available for this release."))}</p></div>`;
+  const issue = game.issueUrl
+    ? `<a class="btn btn-outline-secondary" href="${escapeHtml(game.issueUrl)}" target="_blank" rel="noopener noreferrer">${icon("bug")} Report a bug</a>`
+    : "";
+  const playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="Google Play publishing will require a qualified signed Android App Bundle">${icon("store")} Publish to Google Play</button>`;
+  const remove = `<button class="btn btn-outline-danger" type="button" data-remove-build data-delete-url="/api/v1/games/${encodeURIComponent(game.slug)}/builds/${selected.id}">${icon("trash")} Remove artifact</button>`;
+  const tags = [game.status, "Games Factory", ...availablePlatforms.map((platform) => platform === "web" ? "Web build" : "Android APK"), `Build ${selected.versionCode}`, selected.gitCommit?.slice(0, 8)].filter((value): value is string => Boolean(value));
+  const separateWindow = selected.web
+    ? `<a class="new-window-link" href="/play/${encodeURIComponent(game.slug)}/${selected.id}/" target="_blank" rel="noopener noreferrer" title="Open game in a separate window">${icon("external")} Open in new window</a>`
+    : "";
+  const player = selected.web
+    ? `<iframe id="game-player" title="Play ${escapeHtml(game.name)} version ${escapeHtml(selected.version)}" src="/play/${encodeURIComponent(game.slug)}/${selected.id}/" sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-downloads"></iframe>`
+    : `<div class="player-unavailable"><span class="unavailable-icon">!</span><h2>Browser build unavailable</h2><p>This Games Factory build currently contains only a qualified Android APK.</p></div>`;
   const latestChange = changes[0];
   const changeSummary = latestChange
     ? `<span class="latest-change"><code>${escapeHtml(latestChange.hash.slice(0, 8))}</code> ${escapeHtml(latestChange.subject)}</span><span>${changes.length} ${changes.length === 1 ? "commit" : "commits"}</span>`
-    : `<span>${changes.length} commits${selected.gitCommit ? ` · <code>${escapeHtml(selected.gitCommit.slice(0, 12))}</code>` : ""}</span>`;
+    : `<span>0 changes · <code>${escapeHtml(selected.sourceSha256.slice(0, 12))}</code></span>`;
 
-  return gameShell(game, selected, `<header class="game-header"><div class="game-identity">${gameArtwork(game, "game-page-icon")}<div><p class="eyebrow">v${escapeHtml(selected.version)} · ${selected.manifest ? "Released" : "Built"} ${dateTime(releaseDate(selected))}</p><h1>${escapeHtml(game.name)}</h1><div class="tag-list">${tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div></div></div><div class="header-actions">${download}${issue}</div></header>
-    <section class="player-card card"><div class="player-toolbar"><span>Browser build · v${escapeHtml(selected.version)}${sourceName(selected) ? ` · ${escapeHtml(sourceName(selected)!)}` : ""}</span><div class="player-actions">${separateWindow}<button class="icon-button" id="reload-player" type="button" aria-label="Reload game" ${webAvailable ? "" : "disabled"}>${icon("reload")}</button><button class="icon-button" id="expand-player" type="button" aria-label="Enter fullscreen" ${webAvailable ? "" : "disabled"}>${icon("expand")}</button></div></div><div class="player-frame">${player}</div></section>
-    <details class="card changes-card"><summary><span><span class="eyebrow">Game-specific Git history</span><strong>Changes in v${escapeHtml(selected.version)}</strong></span><span class="changes-meta">${changeSummary}</span></summary><div class="card-body">${renderChanges(changes, selected)}</div></details>`);
+  return gameShell(game, selected, `<header class="game-header"><div class="game-identity">${gameArtwork(game, "game-page-icon")}<div><p class="eyebrow">v${escapeHtml(selected.version)} · Built ${dateTime(selected.builtAt)}</p><h1>${escapeHtml(game.name)}</h1><div class="tag-list">${tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div></div></div><div class="header-actions">${download}${playPublish}${remove}${issue}</div></header>
+    <section class="player-card card"><div class="player-toolbar"><span>Browser build · v${escapeHtml(selected.version)}${selected.sourceLabel ? ` · ${escapeHtml(selected.sourceLabel)}` : ""}</span><div class="player-actions">${separateWindow}<button class="icon-button" id="reload-player" type="button" aria-label="Reload game" ${selected.web ? "" : "disabled"}>${icon("reload")}</button><button class="icon-button" id="expand-player" type="button" aria-label="Enter fullscreen" ${selected.web ? "" : "disabled"}>${icon("expand")}</button></div></div><div class="player-frame">${player}</div></section>
+    <details class="card changes-card"><summary><span><span class="eyebrow">Published build metadata</span><strong>Changes in v${escapeHtml(selected.version)}</strong></span><span class="changes-meta">${changeSummary}</span></summary><div class="card-body">${renderChanges(changes, selected)}</div></details>`);
 }
 
 export function renderNotFound(_catalogue: Catalogue): string {
-  return document(`<main class="home-main"><header class="home-header">${brand()}</header><div class="not-found"><div class="eyebrow">404</div><h1>That build is not in the catalogue</h1><p>Return to the catalogue and choose an available release.</p><a class="btn btn-primary" href="/">Back to catalogue</a></div></main>`, "Build not found", "home-document");
+  return document(`<div class="home-layout"><aside class="home-sidebar">${brand()}<div class="sidebar-foot"><span class="status-dot"></span>Persistent catalogue storage</div></aside><main class="home-workspace"><div class="not-found"><div class="eyebrow">404</div><h1>That artifact is not in the catalogue</h1><p>Return to the catalogue and choose an available Games Factory build.</p><a class="btn btn-primary" href="/">Back to catalogue</a></div></main></div>`, "Artifact not found", "home-document");
 }

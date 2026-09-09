@@ -1,22 +1,17 @@
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { createHash, timingSafeEqual } from "node:crypto";
+import { mkdir, open, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { changelog } from "./git.ts";
 import { defaultVersion, findGame, findVersion } from "./catalogue.ts";
-import { createCatalogueIndex, type CatalogueIndex } from "./catalogue-index.ts";
-import type { Catalogue } from "./model.ts";
-import { existingRegularFileInside, isSemver, isSlug } from "./paths.ts";
+import { CatalogueError, createCatalogueStore, type CatalogueStore, type UploadedFile } from "./catalogue-store.ts";
+import { isSha256, isSlug } from "./paths.ts";
 import { renderGame, renderHome, renderNotFound } from "./ui.ts";
 
 export interface AppOptions {
-  repoRoot: string;
-  worktreesRoot?: string;
-  catalogueRoot: string;
-  runtimeRoot: string;
-  catalogue?: Catalogue;
-  catalogueIndex?: CatalogueIndex;
-  worktreesHostRoot?: string;
-  refreshIntervalMs?: number;
+  dataRoot: string;
+  store?: CatalogueStore;
+  writeToken?: string;
+  maxWebBytes?: number;
+  maxApkBytes?: number;
 }
 
 const htmlHeaders = {
@@ -35,6 +30,12 @@ const playHeaders = {
   "x-content-type-options": "nosniff",
 };
 
+class RequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
 function html(body: string, status = 200): Response {
   return new Response(body, { status, headers: htmlHeaders });
 }
@@ -51,6 +52,74 @@ function decode(value: string): string | undefined {
   }
 }
 
+function tokenMatches(actual: string, expected: string): boolean {
+  const actualHash = createHash("sha256").update(actual).digest();
+  const expectedHash = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(actualHash, expectedHash);
+}
+
+function requireWriteAccess(request: Request, writeToken?: string): void {
+  if (!writeToken) throw new RequestError(503, "catalogue writes are disabled");
+  const authorization = request.headers.get("authorization") ?? "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  if (!token || !tokenMatches(token, writeToken)) throw new RequestError(401, "unauthorized");
+}
+
+async function jsonBody(request: Request): Promise<unknown> {
+  const maximum = 256 * 1024;
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > maximum) throw new RequestError(413, "JSON body is too large");
+  const body = await request.text();
+  if (new TextEncoder().encode(body).byteLength > maximum) throw new RequestError(413, "JSON body is too large");
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new RequestError(400, "request body is not valid JSON");
+  }
+}
+
+async function receiveArtifact(request: Request, dataRoot: string, maximum: number): Promise<UploadedFile> {
+  const expected = request.headers.get("x-checksum-sha256") ?? "";
+  if (!isSha256(expected)) throw new RequestError(400, "X-Checksum-Sha256 must contain a lowercase SHA-256 digest");
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > maximum) throw new RequestError(413, "artifact exceeds the configured size limit");
+  if (!request.body) throw new RequestError(400, "artifact body is required");
+  const staging = join(dataRoot, "staging", `upload-${crypto.randomUUID()}`);
+  await mkdir(join(dataRoot, "staging"), { recursive: true });
+  const handle = await open(staging, "wx", 0o600);
+  const reader = request.body.getReader();
+  const hash = new Bun.CryptoHasher("sha256");
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maximum) throw new RequestError(413, "artifact exceeds the configured size limit");
+      hash.update(value);
+      let offset = 0;
+      while (offset < value.byteLength) {
+        const result = await handle.write(value, offset, value.byteLength - offset);
+        if (result.bytesWritten === 0) throw new Error("could not persist artifact upload");
+        offset += result.bytesWritten;
+      }
+    }
+    await handle.sync();
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    await handle.close().catch(() => {});
+    await rm(staging, { force: true });
+    throw error;
+  }
+  await handle.close();
+  const sha256 = hash.digest("hex");
+  if (sha256 !== expected) {
+    await rm(staging, { force: true });
+    throw new RequestError(422, "artifact checksum does not match X-Checksum-Sha256");
+  }
+  return { path: staging, sha256, size };
+}
+
 async function clientBundle(): Promise<Blob> {
   const result = await Bun.build({
     entrypoints: [join(import.meta.dir, "client.ts")],
@@ -61,33 +130,95 @@ async function clientBundle(): Promise<Blob> {
   return result.outputs[0];
 }
 
+function errorResponse(error: unknown): Response {
+  if (error instanceof RequestError) {
+    return Response.json({ error: error.message }, { status: error.status, headers: { "cache-control": "no-store" } });
+  }
+  if (error instanceof CatalogueError) {
+    const status = error.kind === "missing" ? 404 : error.kind === "conflict" ? 409 : 422;
+    return Response.json({ error: error.message }, { status, headers: { "cache-control": "no-store" } });
+  }
+  console.error(error instanceof Error ? error.message : "unexpected request failure");
+  return new Response("Internal server error", {
+    status: 500,
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" },
+  });
+}
+
 export async function createApp(options: AppOptions): Promise<(request: Request) => Promise<Response>> {
-  const index = options.catalogueIndex ?? (options.catalogue
-    ? {
-      current: () => options.catalogue!,
-      status: () => ({ lastSuccessfulRefreshAt: new Date().toISOString(), lastRefreshDurationMs: 0 }),
-      reconcile: async () => false,
-      dispose: () => {},
-    }
-    : await createCatalogueIndex(options));
+  const store = options.store ?? await createCatalogueStore(options.dataRoot);
   const bundledClient = await clientBundle();
   const tablerCss = resolve(import.meta.dir, "../node_modules/@tabler/core/dist/css/tabler.min.css");
   const catalogueCss = join(import.meta.dir, "catalogue.css");
+  const maxWebBytes = options.maxWebBytes ?? 512 * 1024 * 1024;
+  const maxApkBytes = options.maxApkBytes ?? 512 * 1024 * 1024;
+
+  const handleApi = async (request: Request, segments: string[]): Promise<Response | undefined> => {
+    if (segments[0] !== "api" || segments[1] !== "v1") return undefined;
+    if (request.method === "GET" && segments.length === 3 && segments[2] === "games") {
+      return Response.json(await store.catalogue(), { headers: { "cache-control": "no-store" } });
+    }
+    if (segments[2] !== "games") return Response.json({ error: "not found" }, { status: 404 });
+    const slug = decode(segments[3] ?? "");
+    if (!slug || !isSlug(slug)) return Response.json({ error: "not found" }, { status: 404 });
+    if (request.method === "GET" && segments.length === 5 && segments[4] === "builds") {
+      const game = findGame(await store.catalogue(), slug);
+      return game ? Response.json(game, { headers: { "cache-control": "no-store" } }) : Response.json({ error: "not found" }, { status: 404 });
+    }
+    if (segments[4] !== "builds") return Response.json({ error: "not found" }, { status: 404 });
+    const sourceSha256 = decode(segments[5] ?? "");
+    if (!sourceSha256 || !isSha256(sourceSha256)) return Response.json({ error: "not found" }, { status: 404 });
+    if (request.method === "GET" && segments.length === 6) {
+      const game = findGame(await store.catalogue(), slug);
+      const build = game && findVersion(game, sourceSha256);
+      return build ? Response.json(build, { headers: { "cache-control": "no-store" } }) : Response.json({ error: "not found" }, { status: 404 });
+    }
+    requireWriteAccess(request, options.writeToken);
+    if (request.method === "PUT" && segments.length === 6) {
+      const result = await store.declareBuild(slug, sourceSha256, await jsonBody(request));
+      return Response.json({ game: slug, sourceSha256, created: result.created }, { status: result.created ? 201 : 200 });
+    }
+    if (request.method === "PUT" && segments.length === 7 && segments[6] === "web") {
+      const upload = await receiveArtifact(request, options.dataRoot, maxWebBytes);
+      try {
+        return Response.json(await store.publishWeb(slug, sourceSha256, upload), { status: 201 });
+      } finally {
+        await rm(upload.path, { force: true });
+      }
+    }
+    if (request.method === "PUT" && segments.length === 8 && segments[6] === "android-debug" && segments[7] === "receipt") {
+      return Response.json(await store.publishApkReceipt(slug, sourceSha256, await jsonBody(request)), { status: 201 });
+    }
+    if (request.method === "PUT" && segments.length === 8 && segments[6] === "android-debug" && segments[7] === "content") {
+      const upload = await receiveArtifact(request, options.dataRoot, maxApkBytes);
+      try {
+        return Response.json(await store.publishApk(slug, sourceSha256, upload), { status: 201 });
+      } finally {
+        await rm(upload.path, { force: true });
+      }
+    }
+    if (request.method === "DELETE" && segments.length === 6) {
+      return await store.removeBuild(slug, sourceSha256)
+        ? new Response(null, { status: 204, headers: { "cache-control": "no-store" } })
+        : Response.json({ error: "not found" }, { status: 404 });
+    }
+    return Response.json({ error: "method or route not found" }, { status: 404 });
+  };
 
   const handleRequest = async (request: Request): Promise<Response> => {
-    const catalogue = index.current();
     const url = new URL(request.url);
     const segments = url.pathname.split("/").filter(Boolean);
-    const methodAllowed = request.method === "GET" || request.method === "HEAD";
-    if (!methodAllowed) return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
-
+    const api = await handleApi(request, segments);
+    if (api) return api;
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
+    }
+    const catalogue = await store.catalogue();
     if (url.pathname === "/healthz") {
-      const playable = catalogue.games.reduce((sum, game) => sum + game.versions.filter((version) => version.availability === "available").length, 0);
-      return Response.json({ status: "ok", games: catalogue.games.length, playableVersions: playable, refresh: index.status() }, { headers: { "cache-control": "no-store" } });
+      const builds = catalogue.games.reduce((sum, game) => sum + game.versions.length, 0);
+      return Response.json({ status: "ok", games: catalogue.games.length, builds }, { headers: { "cache-control": "no-store" } });
     }
-    if (url.pathname === "/favicon.ico") {
-      return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=3600" } });
-    }
+    if (url.pathname === "/favicon.ico") return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=3600" } });
     if (url.pathname === "/assets/app.js") {
       return new Response(request.method === "HEAD" ? null : bundledClient, { headers: { "content-type": "text/javascript; charset=utf-8", "cache-control": "public, max-age=3600", "x-content-type-options": "nosniff" } });
     }
@@ -102,111 +233,71 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
       if (!slug || !isSlug(slug)) return html(renderNotFound(catalogue), 404);
       const game = findGame(catalogue, slug);
       if (!game) return html(renderNotFound(catalogue), 404);
-      const artwork = segments[2] === "icon" ? game.icon : segments[2] === "screenshot" ? game.screenshot : undefined;
-      if (segments.length === 3 && artwork) {
-        try {
-          const roots = {
-            repository: artwork.repositoryRoot ?? options.repoRoot,
-            runtime: options.runtimeRoot,
-            catalogue: options.catalogueRoot,
-          };
-          const path = await existingRegularFileInside(roots[artwork.root], artwork.path);
-          const file = Bun.file(path);
-          if (!new Set(["image/png", "image/jpeg", "image/webp"]).has(file.type)) {
-            return new Response("Not found", { status: 404 });
-          }
-          return new Response(request.method === "HEAD" ? null : file, {
-            headers: {
-              "content-type": file.type,
-              "cache-control": "public, max-age=3600",
-              "x-content-type-options": "nosniff",
-            },
-          });
-        } catch {
-          return new Response("Not found", { status: 404 });
-        }
-      }
       if (segments.length === 2) {
         const selected = defaultVersion(game);
-        return selected ? redirect(`/games/${slug}/versions/${encodeURIComponent(selected.id)}`) : html(renderNotFound(catalogue), 404);
+        return selected ? redirect(`/games/${slug}/builds/${selected.id}`) : html(renderNotFound(catalogue), 404);
       }
-      if (segments.length === 4 && segments[2] === "versions") {
-        const versionName = decode(segments[3] ?? "");
-        if (!versionName || !isSemver(versionName)) return html(renderNotFound(catalogue), 404);
-        const selected = findVersion(game, versionName);
-        if (!selected) return html(renderNotFound(catalogue), 404);
-        const selectedIndex = game.versions.findIndex((version) => version.id === selected.id);
-        const previous = [...game.versions].slice(selectedIndex + 1).find((version) => {
-          if (!version.gitCommit || version.source.kind !== selected.source.kind) return false;
-          if (selected.source.kind === "repository") return true;
-          return version.source.registeredPath === selected.source.registeredPath;
-        })?.gitCommit;
-        const changes = selected.gitCommit ? changelog(options.repoRoot, slug, selected.gitCommit, previous) : [];
-        return html(renderGame(catalogue, game, selected, changes));
+      if (segments.length === 4 && segments[2] === "builds") {
+        const sourceSha256 = decode(segments[3] ?? "");
+        const selected = sourceSha256 && isSha256(sourceSha256) ? findVersion(game, sourceSha256) : undefined;
+        return selected ? html(renderGame(catalogue, game, selected, selected.changes)) : html(renderNotFound(catalogue), 404);
       }
     }
 
     if (segments[0] === "downloads" && segments.length === 4 && segments[3] === "apk") {
       const slug = decode(segments[1] ?? "");
-      const versionName = decode(segments[2] ?? "");
-      if (!slug || !versionName || !isSlug(slug) || !isSemver(versionName)) return new Response("Not found", { status: 404 });
+      const sourceSha256 = decode(segments[2] ?? "");
+      if (!slug || !sourceSha256 || !isSlug(slug) || !isSha256(sourceSha256)) return new Response("Not found", { status: 404 });
       const game = findGame(catalogue, slug);
-      const version = game && findVersion(game, versionName);
-      const apk = version?.manifest?.apk ?? version?.filesystemApk;
-      if (!version || !apk || !version.source.reachable) return new Response("Not found", { status: 404 });
+      const version = game && findVersion(game, sourceSha256);
+      if (!version?.apk) return new Response("Not found", { status: 404 });
       try {
-        const root = version.manifest ? options.catalogueRoot : version.filesystemApk?.repositoryRoot;
-        if (!root) return new Response("Not found", { status: 404 });
-        const path = await existingRegularFileInside(root, apk.path);
+        const path = await store.resolveStoredFile(version.apk.path);
         const file = Bun.file(path);
-        if (file.size !== apk.size) return new Response("Artifact quarantined", { status: 404 });
+        if (file.size !== version.apk.size) return new Response("Artifact unavailable", { status: 404 });
         return new Response(request.method === "HEAD" ? null : file, {
           headers: {
             "content-type": "application/vnd.android.package-archive",
             "content-length": String(file.size),
-            "content-disposition": `attachment; filename="${apk.filename}"`,
-            "cache-control": version.manifest ? "public, max-age=31536000, immutable" : "no-store",
+            "content-disposition": `attachment; filename="${version.apk.filename}"`,
+            "cache-control": "public, max-age=31536000, immutable",
             "x-content-type-options": "nosniff",
           },
         });
       } catch {
-        return new Response("Artifact quarantined", { status: 404 });
+        return new Response("Artifact unavailable", { status: 404 });
       }
     }
 
     if (segments[0] === "play" && segments.length >= 3) {
       const slug = decode(segments[1] ?? "");
-      const versionName = decode(segments[2] ?? "");
-      if (!slug || !versionName || !isSlug(slug) || !isSemver(versionName)) return new Response("Not found", { status: 404 });
+      const sourceSha256 = decode(segments[2] ?? "");
+      if (!slug || !sourceSha256 || !isSlug(slug) || !isSha256(sourceSha256)) return new Response("Not found", { status: 404 });
       const game = findGame(catalogue, slug);
-      const version = game && findVersion(game, versionName);
-      if (!version || !version.source.reachable || version.availability !== "available" || (!version.manifest && !version.filesystemWeb)) return new Response("Not found", { status: 404 });
-      const requested = segments.slice(3).map((segment) => decode(segment)).join("/") || "index.html";
+      const version = game && findVersion(game, sourceSha256);
+      if (!version?.web) return new Response("Not found", { status: 404 });
+      const requestedParts = segments.slice(3).map((segment) => decode(segment));
+      if (requestedParts.some((part) => part === undefined)) return new Response("Not found", { status: 404 });
+      const requested = requestedParts.join("/") || "index.html";
       if (requested.includes("..") || requested.includes("\\") || requested.includes("\0")) return new Response("Not found", { status: 404 });
       try {
-        const contentRoot = version.filesystemWeb ? options.runtimeRoot : options.catalogueRoot;
-        const contentPath = version.filesystemWeb?.contentPath ?? version.manifest?.web.contentPath;
-        if (!contentPath) return new Response("Not found", { status: 404 });
-        const path = await existingRegularFileInside(contentRoot, `${contentPath}/${requested}`);
+        const path = await store.resolveStoredFile(`${version.web.contentPath}/${requested}`);
         const file = Bun.file(path);
         const headers = new Headers(playHeaders);
-        if (version.filesystemWeb) headers.set("cache-control", "no-store");
         headers.set("content-type", file.type || "application/octet-stream");
+        headers.set("content-length", String(file.size));
         if (requested === "index.html") {
-          const base = `/play/${encodeURIComponent(slug)}/${encodeURIComponent(versionName)}/`;
-          const source = await file.text();
-          const transformed = source.replace(/<base\s+href=(['"])[^'"]*\1\s*\/?>/i, `<base href="${base}">`);
+          const base = `/play/${encodeURIComponent(slug)}/${encodeURIComponent(sourceSha256)}/`;
+          const transformed = (await file.text()).replace(/<base\s+href=(['"])[^'"]*\1\s*\/?>/i, `<base href="${base}">`);
           headers.set("content-type", "text/html; charset=utf-8");
+          headers.set("content-length", String(Buffer.byteLength(transformed)));
           headers.set("cache-control", "no-store");
           return new Response(request.method === "HEAD" ? null : transformed, { headers });
         }
         if (requested === "flutter_bootstrap.js") {
-          const source = await file.text();
-          const transformed = source.replace(
-            "_flutter.buildConfig = {",
-            '_flutter.buildConfig = {"useLocalCanvasKit":true,',
-          );
+          const transformed = (await file.text()).replace("_flutter.buildConfig = {", '_flutter.buildConfig = {"useLocalCanvasKit":true,');
           headers.set("content-type", "text/javascript; charset=utf-8");
+          headers.set("content-length", String(Buffer.byteLength(transformed)));
           headers.set("cache-control", "no-store");
           return new Response(request.method === "HEAD" ? null : transformed, { headers });
         }
@@ -215,7 +306,6 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
         return new Response("Not found", { status: 404 });
       }
     }
-
     return html(renderNotFound(catalogue), 404);
   };
 
@@ -223,27 +313,33 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
     try {
       return await handleRequest(request);
     } catch (error) {
-      console.error(error instanceof Error ? error.message : "unexpected request failure");
-      return new Response("Internal server error", {
-        status: 500,
-        headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "x-content-type-options": "nosniff" },
-      });
+      return errorResponse(error);
     }
   };
 }
 
 if (import.meta.main) {
-  const repoRoot = resolve(process.env.GF_REPO_ROOT ?? join(import.meta.dir, "../../games-factory"));
-  const worktreesRoot = process.env.GF_WORKTREES_ROOT ? resolve(process.env.GF_WORKTREES_ROOT) : undefined;
-  const worktreesHostRoot = process.env.GF_WORKTREES_HOST_ROOT ? resolve(process.env.GF_WORKTREES_HOST_ROOT) : undefined;
-  const catalogueRoot = resolve(process.env.GF_CATALOGUE_ROOT ?? join(repoRoot, ".gf", "catalogue", "v1"));
-  const runtimeBase = resolve(process.env.GF_CATALOGUE_RUNTIME_ROOT ?? tmpdir());
-  const runtimeRoot = await mkdtemp(join(runtimeBase, "games-catalogue-"));
-  const fetch = await createApp({ repoRoot, worktreesRoot, worktreesHostRoot, catalogueRoot, runtimeRoot });
+  const dataRoot = resolve(process.env.CATALOGUE_DATA_ROOT ?? join(import.meta.dir, "../data"));
+  const maxWebBytes = Number(process.env.CATALOGUE_MAX_WEB_BYTES ?? 512 * 1024 * 1024);
+  const maxApkBytes = Number(process.env.CATALOGUE_MAX_APK_BYTES ?? 512 * 1024 * 1024);
+  const fetch = await createApp({
+    dataRoot,
+    writeToken: process.env.CATALOGUE_WRITE_TOKEN,
+    maxWebBytes,
+    maxApkBytes,
+  });
   const port = Number(process.env.PORT ?? "8080");
   const hostname = process.env.HOST ?? "127.0.0.1";
-  Bun.serve({ hostname, port, fetch });
+  // Bun rejects bodies above 128 MiB before fetch runs unless this listener-level
+  // limit is raised alongside Catalogue's streamed artifact limits.
+  const server = Bun.serve({ hostname, port, fetch, maxRequestBodySize: Math.max(maxWebBytes, maxApkBytes) });
+  const shutdown = (): void => {
+    server.stop(true);
+    process.exit(0);
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT", shutdown);
   console.log(`Games catalogue: http://${hostname}:${port}`);
-  console.log(`Repository: ${repoRoot} (read-only at runtime)`);
-  if (worktreesRoot) console.log(`Bound worktrees: ${worktreesRoot} (read-only at runtime)`);
+  console.log(`Catalogue data: ${dataRoot}`);
+  console.log(process.env.CATALOGUE_WRITE_TOKEN ? "Catalogue writes: enabled" : "Catalogue writes: disabled (CATALOGUE_WRITE_TOKEN is unset)");
 }

@@ -83,6 +83,12 @@ artifacts, computes checksums, and performs the ordered idempotent uploads. It
 also supports `doctor`, `list`, `show`, and `remove`; every command has embedded
 instructions through `game-catalogue help <command>`.
 
+Each semantic version is unique within a game. Publishing a new source snapshot
+with the same version replaces the older release and cleans up its unreferenced
+artifacts after the new release has stored its first valid platform. The new
+release is authoritative: if it contains only an APK, it does not inherit a web
+artifact from the release it replaces.
+
 The executable lives at `tool/game-catalogue`. On this host it is linked from
 `~/.local/bin/game-catalogue`, so it is available from other repositories while
 the implementation remains owned here.

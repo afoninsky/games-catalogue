@@ -38,7 +38,10 @@ RELEASE_DIR must match:
 The client reads games/<game>/game.yaml, validates web/web-release.tar.gz and
 android/app-debug.apk with its qualification receipt, calculates checksums,
 declares the release, and uploads every platform present. All local validation
-finishes before the first server mutation. The operation is safe to rerun.
+finishes before the first server mutation. Publishing replaces any existing
+release of the same game and semantic version. The new release is authoritative:
+platforms absent from it are not inherited from the replaced release. The
+operation is safe to rerun.
 
 Options:
   --dry-run                 Validate and describe without contacting the server

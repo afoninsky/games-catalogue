@@ -358,6 +358,7 @@ export async function createCatalogueStore(dataRoot: string): Promise<CatalogueS
       const current = await readJson(manifestPath) as StoredWebArtifact;
       if (current.sha256 !== upload.sha256) throw new CatalogueError("conflict", "this build already has a different web artifact");
       await rm(upload.path, { force: true });
+      await removeSupersededReleases(slug, sourceSha256, release.version);
       return current;
     }
     let metadata;
@@ -385,6 +386,7 @@ export async function createCatalogueStore(dataRoot: string): Promise<CatalogueS
       uploadedAt: new Date().toISOString(),
     };
     await atomicJson(manifestPath, artifact);
+    await removeSupersededReleases(slug, sourceSha256, release.version);
     return artifact;
   };
 
@@ -407,7 +409,7 @@ export async function createCatalogueStore(dataRoot: string): Promise<CatalogueS
 
   const publishApk = async (slug: string, sourceSha256: string, upload: UploadedFile): Promise<StoredApkArtifact> => {
     const directory = buildDirectory(dataRoot, slug, sourceSha256);
-    await loadRelease(dataRoot, slug, sourceSha256);
+    const release = await loadRelease(dataRoot, slug, sourceSha256);
     const receiptPath = join(directory, "android-debug-receipt.json");
     if (!(await exists(receiptPath))) throw new CatalogueError("missing", "upload the APK qualification receipt first");
     const receipt = await readJson(receiptPath) as GamesFactoryApkReceipt;
@@ -417,6 +419,7 @@ export async function createCatalogueStore(dataRoot: string): Promise<CatalogueS
       const current = await readJson(manifestPath) as StoredApkArtifact;
       if (current.sha256 !== upload.sha256) throw new CatalogueError("conflict", "this build already has a different APK artifact");
       await rm(upload.path, { force: true });
+      await removeSupersededReleases(slug, sourceSha256, release.version);
       return current;
     }
     const path = await installBlob(dataRoot, upload);
@@ -429,6 +432,7 @@ export async function createCatalogueStore(dataRoot: string): Promise<CatalogueS
       uploadedAt: new Date().toISOString(),
     };
     await atomicJson(manifestPath, artifact);
+    await removeSupersededReleases(slug, sourceSha256, release.version);
     return artifact;
   };
 
@@ -455,6 +459,12 @@ export async function createCatalogueStore(dataRoot: string): Promise<CatalogueS
     if (apk && !referencedBlobs.has(apk.sha256)) await rm(resolveInside(dataRoot, apk.path), { force: true });
     await rm(trash, { recursive: true, force: true });
     return true;
+  };
+
+  const removeSupersededReleases = async (slug: string, sourceSha256: string, version: string): Promise<void> => {
+    const game = (await catalogue()).games.find((candidate) => candidate.slug === slug);
+    const superseded = game?.versions.filter((candidate) => candidate.sourceSha256 !== sourceSha256 && candidate.version === version) ?? [];
+    for (const candidate of superseded) await removeBuild(slug, candidate.sourceSha256);
   };
 
   return {

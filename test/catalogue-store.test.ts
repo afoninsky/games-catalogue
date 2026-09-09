@@ -142,4 +142,43 @@ describe("filesystem catalogue store", () => {
     expect(await Bun.file(join(value.data, artifact.archivePath)).exists()).toBe(true);
     expect((await store.catalogue()).games[0]?.versions.map((version) => version.id)).toEqual([secondSource]);
   });
+
+  test("treats a same-version release as an authoritative upsert without inheriting platforms", async () => {
+    const value = await fixture();
+    const store = await publishCompleteBuild(value.data, value.root);
+    const superseded = (await store.catalogue()).games[0]!.versions[0]!;
+    const replacementSource = "e".repeat(64);
+    await store.declareBuild("test-game", replacementSource, {
+      ...declaration(),
+      builtAt: "2026-09-10T12:00:00Z",
+    });
+    expect((await store.catalogue()).games[0]?.versions.map((release) => release.id)).toEqual([source]);
+
+    const apkPath = join(value.root, "replacement.apk");
+    await writeFile(apkPath, "replacement apk bytes");
+    const apkSha = await sha256File(apkPath);
+    await store.publishApkReceipt("test-game", replacementSource, {
+      schemaVersion: 1,
+      kind: "games-factory-debug-apk-host-qualification",
+      game: "test-game",
+      sourceSha256: replacementSource,
+      artifactPath: `test-game/${replacementSource}/android/app-debug.apk`,
+      artifactSha256: apkSha,
+      package: "example.test.game",
+      versionName: "1.2.3",
+      versionCode: 7,
+      qualifiedAt: "2026-09-10T12:01:00Z",
+    });
+    await store.publishApk("test-game", replacementSource, {
+      path: apkPath,
+      sha256: apkSha,
+      size: Bun.file(apkPath).size,
+    });
+
+    expect((await store.catalogue()).games[0]?.versions).toEqual([
+      expect.objectContaining({ id: replacementSource, web: undefined, apk: expect.any(Object) }),
+    ]);
+    expect(await Bun.file(join(value.data, "games", "test-game", "builds", source, "release.json")).exists()).toBe(false);
+    expect(await Bun.file(join(value.data, superseded.web!.archivePath)).exists()).toBe(false);
+  });
 });

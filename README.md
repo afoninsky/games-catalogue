@@ -3,14 +3,12 @@
 The catalogue is an independent, read-only Bun web service for retained Games Factory
 builds. It discovers games from `games/*/game.yaml`, discovers browser and debug
 APK versions from verified artifacts in `.gf/artifacts`, and reads changelogs
-directly from Git. It also scans explicitly bound game worktrees below
-`GF_WORKTREES_ROOT` for games still registered in the primary repository; the
-worktree branch and available platforms are shown on every discovered build.
-Each worktree build gets a distinct SemVer pre-release identity, so it remains
-separate from the matching retained release and from builds on other branches.
-Deleting a game capsule from the primary repository therefore removes it from
-the catalogue even while an old linked worktree remains. A valid web build is
-enough to make a version playable:
+directly from Git. Registered worktrees come from `git worktree list` rather
+than directory-name conventions. Their host paths are translated from
+`GF_WORKTREES_HOST_ROOT` to the read-only `GF_WORKTREES_ROOT` container mount.
+Worktree-only games are eligible, and multiple builds of the same semantic
+version remain separate release entries. A valid web build is enough to make a
+version playable:
 Google Play state, a release contract, and catalogue publication are not
 required.
 
@@ -18,25 +16,31 @@ The filesystem gate is intentionally narrow. The service accepts
 `.gf/artifacts/<game>/<source-sha>/web/web-release.tar.gz` only when its adjacent
 `.sha256` sidecar is valid, its paths are safe, and its `web/version.json`
 contains a valid SemVer and build number. It extracts accepted archives into
-ephemeral runtime storage and never writes to the repository. Discovery happens
-at startup, so restart the service after producing a new web or APK build.
+ephemeral runtime storage and never writes to the repository. The catalogue
+reconciles Git and artifact metadata after each completed one-minute interval.
+Unchanged inputs do not trigger artifact verification, so large APKs are not
+repeatedly hashed.
 
 Debug APKs are exposed directly from the same read-only repository or worktree
 only when the checksum sidecar and Games Factory host-qualification receipt
 match the artifact, game, source hash, package, SemVer, and build number. A
-worktree must contain `.gf/worktree-game` and the matching game manifest before
-the catalogue considers it a source.
+reachable worktree must contain `.gf/worktree-game` and the matching game
+manifest before the catalogue considers it a source. `gf worktree bind` and
+successful builds mirror display-only metadata into the shared Git directory.
+If the worktree later becomes unreachable, its releases remain visible in gray
+while play and download routes stay disabled.
 
-The public identity is SemVer (`0.1.2`). Android `versionCode` remains visible
-as build detail and is verified during publication; it is not part of the
-catalogue URL. The Report a bug action is derived from the repository's GitHub
+The displayed version is SemVer (`0.1.2`). Android `versionCode` remains visible
+as build detail and is verified during publication. Catalogue URLs use a stable
+release identity so equal semantic versions from different worktrees remain
+independently selectable. The Report a bug action is derived from the repository's GitHub
 `origin` and links to its new-issue page. The collapsed Changes row keeps the
 newest commit visible; expanding it shows only commits that touched the selected
-game's `games/<slug>` directory. Each build also shows the web artifact's
-generation/file timestamp in the tester's local timezone. App icons come from
+game's `games/<slug>` directory. Releases are ordered by semantic version and
+then by build time when versions match. Each build shows its timestamp in the
+tester's local timezone. App icons come from
 the repository's declared Play asset when present, then the Flutter web manifest;
-a letter fallback is used when neither exists. Game cards show the first declared
-Play phone screenshot when that file exists. The player toolbar can open the
+a letter fallback is used when neither exists. The player toolbar can open the
 bare game in a separate resizable window for viewport and device-size testing.
 
 ## Run locally
@@ -87,6 +91,7 @@ docker run --rm --read-only --cap-drop ALL \
   -v /home/codex/projects/games-factory:/repo:ro \
   -v /home/codex/projects:/worktrees:ro \
   -e GF_WORKTREES_ROOT=/worktrees \
+  -e GF_WORKTREES_HOST_ROOT=/home/codex/projects \
   -p 127.0.0.1:8080:8080 \
   games-catalogue
 ```
@@ -99,7 +104,7 @@ never serves the repository tree.
 The temporary filesystem holds extracted browser builds. Its 2 GiB limit allows
 multiple retained versions; a full temporary filesystem prevents additional
 builds from appearing in the catalogue. Multiple worktrees that build the same
-application version remain separate pre-release entries. Within one worktree,
+application version remain separate release entries. Within one worktree,
 the newest verified file wins for each platform.
 
 Docker Compose binds to loopback by default. To expose the catalogue on one

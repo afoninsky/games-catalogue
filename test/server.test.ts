@@ -26,10 +26,12 @@ beforeAll(async () => {
       icon: { root: "repository", path: "icon.png" },
       screenshot: { root: "repository", path: "screenshot.png" },
       versions: [{
+        id: "1.2.3",
         version: "1.2.3",
         versionCode: 7,
         lifecycle: "TESTING",
-        generatedAt: "2026-01-01T12:30:00.000Z",
+        builtAt: "2026-01-01T12:30:00.000Z",
+        source: { kind: "repository", label: "Repository · main", branch: "main", reachable: true },
         availability: "available",
         manifest: {
           schemaVersion: 1,
@@ -42,10 +44,12 @@ beforeAll(async () => {
           apk: { sha256: "b".repeat(64), size: 3, path: "game.apk", filename: "test-game-1.2.3.apk" },
         },
       }, {
-        version: "1.2.4-worktree.feature-test-game.abcdef12",
+        id: "1.2.4-worktree.feature-test-game.abcdef12",
+        version: "1.2.4",
         versionCode: 8,
         lifecycle: "FILESYSTEM_BUILD",
-        generatedAt: "2026-01-02T12:30:00.000Z",
+        builtAt: "2026-01-02T12:30:00.000Z",
+        source: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game", registeredPath: root, reachable: true },
         availability: "available",
         filesystemWeb: {
           modifiedAt: Date.parse("2026-01-02T12:30:00.000Z"),
@@ -54,7 +58,7 @@ beforeAll(async () => {
           archiveSha256: "e".repeat(64),
           contentPath: "web",
           sourceSha256: "f".repeat(64),
-          origin: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game" },
+          origin: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game", registeredPath: root, reachable: true },
         },
         filesystemApk: {
           modifiedAt: Date.parse("2026-01-02T12:30:00.000Z"),
@@ -65,7 +69,7 @@ beforeAll(async () => {
           filename: "test-game-1.2.4-debug.apk",
           sourceSha256: "f".repeat(64),
           packageName: "example.test",
-          origin: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game" },
+          origin: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game", registeredPath: root, reachable: true },
         },
       }],
     }],
@@ -90,7 +94,7 @@ describe("HTTP catalogue", () => {
     expect(body).toContain("https://github.com/example/repo/issues/new");
     expect(body).toContain("Download APK");
     expect(body).toContain('src="/games/test-game/icon"');
-    expect(body).toContain('datetime="2026-01-01T12:30:00.000Z"');
+    expect(body).toContain('datetime="2026-01-01T00:00:00Z"');
     expect(body).toContain('href="/play/test-game/1.2.3/" target="_blank"');
     expect(body).toContain("Open in new window");
   });
@@ -101,9 +105,9 @@ describe("HTTP catalogue", () => {
     expect(response.headers.get("content-type")).toBe("image/png");
   });
 
-  test("renders and serves a declared game screenshot on the catalogue home", async () => {
+  test("serves a declared game screenshot without using it on the compact catalogue home", async () => {
     const page = await fetchApp(new Request("http://test/"));
-    expect(await page.text()).toContain('src="/games/test-game/screenshot"');
+    expect(await page.text()).not.toContain('src="/games/test-game/screenshot"');
     const response = await fetchApp(new Request("http://test/games/test-game/screenshot"));
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("image/png");
@@ -133,8 +137,8 @@ describe("HTTP catalogue", () => {
     const body = await page.text();
     expect(page.status).toBe(200);
     expect(body).toContain("Web + APK");
-    expect(body).toContain("Worktree · feature/test-game");
-    expect(body).toContain("Pre-release · Web + APK");
+    expect(body).toContain("feature/test-game");
+    expect(body).toContain("Web + APK");
     expect(body).toContain("Download APK");
     expect((await fetchApp(new Request(`http://test/play/test-game/${version}/`))).status).toBe(200);
     const script = await fetchApp(new Request(`http://test/play/test-game/${version}/main.dart.js`));

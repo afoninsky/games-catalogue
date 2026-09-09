@@ -54,6 +54,8 @@ export interface ArtifactOrigin {
   kind: "repository" | "worktree";
   label: string;
   branch?: string;
+  registeredPath?: string;
+  reachable: boolean;
 }
 
 export interface CatalogueAsset {
@@ -63,6 +65,7 @@ export interface CatalogueAsset {
 }
 
 export interface CatalogueVersion {
+  id: string;
   version: string;
   versionCode: number;
   lifecycle: string;
@@ -70,8 +73,10 @@ export interface CatalogueVersion {
   manifest?: PublishedManifest;
   filesystemWeb?: FilesystemWebArtifact;
   filesystemApk?: FilesystemApkArtifact;
-  generatedAt?: string;
-  availability: "available" | "unpublished" | "quarantined";
+  knownPlatforms?: Array<"web" | "apk">;
+  builtAt?: string;
+  source: ArtifactOrigin;
+  availability: "available" | "unpublished" | "quarantined" | "unreachable";
   problem?: string;
 }
 

@@ -1,6 +1,6 @@
 import { readFile, readdir, stat } from "node:fs/promises";
-import { basename, join, relative } from "node:path";
-import { issueUrlFromOrigin, repositoryBranch, repositoryHead } from "./git.ts";
+import { basename, join, relative, resolve, sep } from "node:path";
+import { gitCommonDirectory, issueUrlFromOrigin, listWorktrees, repositoryBranch, repositoryHead } from "./git.ts";
 import { sha256File, treeSha256 } from "./integrity.ts";
 import type { ArtifactOrigin, Catalogue, CatalogueAsset, CatalogueGame, CatalogueVersion, FilesystemApkArtifact, FilesystemWebArtifact, PublishedManifest } from "./model.ts";
 import { existingRegularFileInside, isSemver, isSha256, isSlug, resolveInside } from "./paths.ts";
@@ -42,18 +42,62 @@ interface DebugApkReceipt {
 }
 
 interface BoundWorktree {
-  root: string;
+  root?: string;
   game: string;
+  name?: string;
+  status?: string;
   origin: ArtifactOrigin;
   gitCommit?: string;
+  rememberedVersions: CatalogueVersion[];
+}
+
+interface WorktreeRegistryRecord {
+  schemaVersion?: unknown;
+  registeredPath?: unknown;
+  game?: unknown;
+  name?: unknown;
+  status?: unknown;
+  branch?: unknown;
+  gitCommit?: unknown;
+  releases?: unknown;
 }
 
 function text(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
 
+function releaseTime(version: CatalogueVersion): number {
+  const value = version.builtAt ?? version.manifest?.publishedAt;
+  const time = value ? Date.parse(value) : 0;
+  return Number.isFinite(time) ? time : 0;
+}
+
+export function sortVersions(versions: CatalogueVersion[]): CatalogueVersion[] {
+  return versions.sort((a, b) =>
+    Bun.semver.order(b.version, a.version) || releaseTime(b) - releaseTime(a) || a.id.localeCompare(b.id));
+}
+
+function releaseId(version: string, origin: ArtifactOrigin, gitCommit?: string): string {
+  if (origin.kind !== "worktree") return version;
+  const branch = (origin.branch ?? origin.registeredPath ?? origin.label)
+    .toLowerCase()
+    .replace(/[^0-9a-z-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48) || "detached";
+  const revision = gitCommit?.slice(0, 8);
+  const base = version.split("+", 1)[0] ?? version;
+  const separator = base.includes("-") ? "." : "-";
+  return `${base}${separator}worktree.${branch}${revision ? `.${revision}` : ""}`;
+}
+
 async function readJson(path: string): Promise<unknown> {
   return JSON.parse(await Bun.file(path).text());
+}
+
+async function expectedArtifactSha(path: string): Promise<string> {
+  const expected = (await readFile(`${path}.sha256`, "utf8")).trim().split(/\s+/)[0] ?? "";
+  if (!isSha256(expected)) throw new Error("artifact checksum sidecar is invalid");
+  return expected;
 }
 
 async function loadManifest(catalogueRoot: string, slug: string, version: string): Promise<PublishedManifest | undefined> {
@@ -88,7 +132,7 @@ async function verifyManifest(catalogueRoot: string, manifest: PublishedManifest
   }
 }
 
-async function loadVersions(repoRoot: string, catalogueRoot: string, slug: string): Promise<CatalogueVersion[]> {
+async function loadVersions(repoRoot: string, catalogueRoot: string, slug: string, source: ArtifactOrigin): Promise<CatalogueVersion[]> {
   const releases = join(repoRoot, "games", slug, "docs", "releases");
   let entries: string[] = [];
   try {
@@ -107,10 +151,12 @@ async function loadVersions(repoRoot: string, catalogueRoot: string, slug: strin
         throw new Error("release state identity is invalid");
       }
       const item: CatalogueVersion = {
+        id: version,
         version,
         versionCode,
         lifecycle: text(state.state, "UNKNOWN"),
         gitCommit: text(state.candidate?.gitCommit),
+        source,
         availability: "unpublished",
       };
       try {
@@ -120,7 +166,7 @@ async function loadVersions(repoRoot: string, catalogueRoot: string, slug: strin
           await verifyManifest(catalogueRoot, manifest);
           item.manifest = manifest;
           item.gitCommit = manifest.gitCommit;
-          item.generatedAt = (await stat(join(catalogueRoot, manifest.web.contentPath, "version.json"))).mtime.toISOString();
+          item.builtAt = (await stat(join(catalogueRoot, manifest.web.contentPath, "version.json"))).mtime.toISOString();
           item.availability = "available";
         }
       } catch (error) {
@@ -132,7 +178,7 @@ async function loadVersions(repoRoot: string, catalogueRoot: string, slug: strin
       // A malformed release directory is not a catalogue version.
     }
   }
-  return versions.sort((a, b) => Bun.semver.order(b.version, a.version));
+  return sortVersions(versions);
 }
 
 interface WebCandidate {
@@ -145,6 +191,8 @@ interface WebCandidate {
   generatedAt: string;
   preferred: boolean;
 }
+
+const validatedWebArchives = new Set<string>();
 
 async function discoverFilesystemWeb(
   repoRoot: string,
@@ -165,14 +213,15 @@ async function discoverFilesystemWeb(
   try {
     preferredPath = (await readFile(join(gameArtifacts, "latest-web"), "utf8")).trim();
   } catch {}
+  const preferredSource = preferredPath.match(new RegExp(`^\\.gf/artifacts/${slug}/([0-9a-f]{64})/web/web-release\\.tar\\.gz$`))?.[1];
+  if (preferredSource && directories.includes(preferredSource)) directories = [preferredSource];
   const candidates: WebCandidate[] = [];
   for (const sourceSha256 of directories) {
     const relativeArchive = `.gf/artifacts/${slug}/${sourceSha256}/web/web-release.tar.gz`;
     try {
       const archivePath = await existingRegularFileInside(repoRoot, relativeArchive);
       await existingRegularFileInside(repoRoot, `${relativeArchive}.sha256`);
-      const archiveSha256 = await verifyArtifactSidecar(archivePath);
-      validateWebArchive(archivePath);
+      const archiveSha256 = await expectedArtifactSha(archivePath);
       const metadata = readWebVersion(archivePath);
       const archiveStat = await stat(archivePath);
       candidates.push({
@@ -194,6 +243,12 @@ async function discoverFilesystemWeb(
   for (const candidate of candidates) {
     if (discovered.has(candidate.version)) continue;
     try {
+      const actualSha256 = await verifyArtifactSidecar(candidate.archivePath);
+      if (actualSha256 !== candidate.archiveSha256) throw new Error("web archive checksum mismatch");
+      if (!validatedWebArchives.has(actualSha256)) {
+        validateWebArchive(candidate.archivePath);
+        validatedWebArchives.add(actualSha256);
+      }
       const content = await extractWebArchive(candidate.archivePath, runtimeRoot, candidate.archiveSha256);
       discovered.set(candidate.version, {
         versionCode: candidate.versionCode,
@@ -246,13 +301,15 @@ async function discoverFilesystemApk(
   try {
     preferredPath = (await readFile(join(gameArtifacts, "latest-android"), "utf8")).trim();
   } catch {}
+  const preferredSource = preferredPath.match(new RegExp(`^\\.gf/artifacts/${slug}/([0-9a-f]{64})/android/app-debug\\.apk$`))?.[1];
+  if (preferredSource && directories.includes(preferredSource)) directories = [preferredSource];
   const candidates: ApkCandidate[] = [];
   for (const sourceSha256 of directories) {
     const relativeApk = `.gf/artifacts/${slug}/${sourceSha256}/android/app-debug.apk`;
     try {
       const path = await existingRegularFileInside(repoRoot, relativeApk);
       await existingRegularFileInside(repoRoot, `${relativeApk}.sha256`);
-      const sha256 = await verifyArtifactSidecar(path);
+      const sha256 = await expectedArtifactSha(path);
       const receiptPath = await existingRegularFileInside(repoRoot, `${relativeApk}.receipt.json`);
       const receipt = await readJson(receiptPath) as DebugApkReceipt;
       const versionCode = Number(receipt.versionCode);
@@ -287,21 +344,27 @@ async function discoverFilesystemApk(
   const discovered = new Map<string, { versionCode: number; generatedAt: string; artifact: FilesystemApkArtifact }>();
   for (const candidate of candidates) {
     if (discovered.has(candidate.version)) continue;
-    discovered.set(candidate.version, {
-      versionCode: candidate.versionCode,
-      generatedAt: candidate.generatedAt,
-      artifact: {
-        modifiedAt: candidate.modifiedAt,
-        repositoryRoot: repoRoot,
-        path: relative(repoRoot, candidate.path).split("\\").join("/"),
-        sha256: candidate.sha256,
-        size: candidate.size,
-        filename: `${slug}-${candidate.version}-debug.apk`,
-        sourceSha256: candidate.sourceSha256,
-        packageName: candidate.packageName,
-        origin,
-      },
-    });
+    try {
+      const actualSha256 = await verifyArtifactSidecar(candidate.path);
+      if (actualSha256 !== candidate.sha256) throw new Error("APK checksum mismatch");
+      discovered.set(candidate.version, {
+        versionCode: candidate.versionCode,
+        generatedAt: candidate.generatedAt,
+        artifact: {
+          modifiedAt: candidate.modifiedAt,
+          repositoryRoot: repoRoot,
+          path: relative(repoRoot, candidate.path).split("\\").join("/"),
+          sha256: candidate.sha256,
+          size: candidate.size,
+          filename: `${slug}-${candidate.version}-debug.apk`,
+          sourceSha256: candidate.sourceSha256,
+          packageName: candidate.packageName,
+          origin,
+        },
+      });
+    } catch {
+      // Try the next qualified build with the same semantic version.
+    }
   }
   return discovered;
 }
@@ -311,13 +374,13 @@ async function mergeFilesystemWeb(
   discovered: Map<string, { versionCode: number; generatedAt: string; artifact: FilesystemWebArtifact }>,
   gitCommit?: string,
 ): Promise<CatalogueVersion[]> {
-  const byVersion = new Map(versions.map((version) => [version.version, version]));
+  const byVersion = new Map(versions.map((version) => [version.id, version]));
   for (const [versionName, web] of discovered) {
-    const catalogueVersion = artifactVersion(versionName, web.artifact.origin, gitCommit);
-    let version = byVersion.get(catalogueVersion);
+    const id = releaseId(versionName, web.artifact.origin, gitCommit);
+    let version = byVersion.get(id);
     if (!version) {
-      version = { version: catalogueVersion, versionCode: web.versionCode, lifecycle: "FILESYSTEM_BUILD", availability: "unpublished" };
-      byVersion.set(catalogueVersion, version);
+      version = { id, version: versionName, versionCode: web.versionCode, lifecycle: "FILESYSTEM_BUILD", source: web.artifact.origin, availability: "unpublished" };
+      byVersion.set(id, version);
     }
     if (version.versionCode !== web.versionCode) {
       if (!version.manifest) {
@@ -328,14 +391,15 @@ async function mergeFilesystemWeb(
     }
     if (!version.manifest && (!version.filesystemWeb || web.artifact.modifiedAt > version.filesystemWeb.modifiedAt)) {
       version.filesystemWeb = web.artifact;
-      version.generatedAt = web.generatedAt;
+      version.builtAt = web.generatedAt;
+      version.source = web.artifact.origin;
       version.availability = "available";
       version.lifecycle = web.artifact.origin.kind === "worktree" ? "WORKTREE_BUILD" : "FILESYSTEM_BUILD";
       version.gitCommit = gitCommit ?? version.gitCommit;
       version.problem = undefined;
     }
   }
-  return [...byVersion.values()].sort((a, b) => Bun.semver.order(b.version, a.version));
+  return sortVersions([...byVersion.values()]);
 }
 
 async function mergeFilesystemApk(
@@ -343,13 +407,13 @@ async function mergeFilesystemApk(
   discovered: Map<string, { versionCode: number; generatedAt: string; artifact: FilesystemApkArtifact }>,
   gitCommit?: string,
 ): Promise<CatalogueVersion[]> {
-  const byVersion = new Map(versions.map((version) => [version.version, version]));
+  const byVersion = new Map(versions.map((version) => [version.id, version]));
   for (const [versionName, apk] of discovered) {
-    const catalogueVersion = artifactVersion(versionName, apk.artifact.origin, gitCommit);
-    let version = byVersion.get(catalogueVersion);
+    const id = releaseId(versionName, apk.artifact.origin, gitCommit);
+    let version = byVersion.get(id);
     if (!version) {
-      version = { version: catalogueVersion, versionCode: apk.versionCode, lifecycle: "FILESYSTEM_BUILD", availability: "unpublished" };
-      byVersion.set(catalogueVersion, version);
+      version = { id, version: versionName, versionCode: apk.versionCode, lifecycle: "FILESYSTEM_BUILD", source: apk.artifact.origin, availability: "unpublished" };
+      byVersion.set(id, version);
     }
     if (version.versionCode !== apk.versionCode) {
       if (!version.manifest && !version.filesystemWeb) {
@@ -360,27 +424,15 @@ async function mergeFilesystemApk(
     }
     if (!version.manifest && (!version.filesystemApk || apk.artifact.modifiedAt > version.filesystemApk.modifiedAt)) {
       version.filesystemApk = apk.artifact;
-      version.generatedAt = version.generatedAt ?? apk.generatedAt;
+      if (!version.builtAt || Date.parse(apk.generatedAt) > Date.parse(version.builtAt)) version.builtAt = apk.generatedAt;
+      version.source = apk.artifact.origin;
       if (!version.filesystemWeb) {
         version.lifecycle = apk.artifact.origin.kind === "worktree" ? "WORKTREE_BUILD" : "FILESYSTEM_BUILD";
         version.gitCommit = gitCommit ?? version.gitCommit;
       }
     }
   }
-  return [...byVersion.values()].sort((a, b) => Bun.semver.order(b.version, a.version));
-}
-
-function artifactVersion(version: string, origin: ArtifactOrigin, gitCommit?: string): string {
-  if (origin.kind !== "worktree") return version;
-  const branch = (origin.branch ?? origin.label.replace(/^Worktree\s*·\s*/, ""))
-    .toLowerCase()
-    .replace(/[^0-9a-z-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48) || "detached";
-  const revision = gitCommit?.slice(0, 8);
-  const base = version.split("+", 1)[0] ?? version;
-  const separator = base.includes("-") ? "." : "-";
-  return `${base}${separator}worktree.${branch}${revision ? `.${revision}` : ""}`;
+  return sortVersions([...byVersion.values()]);
 }
 
 async function discoverGameIcon(repoRoot: string, slug: string): Promise<CatalogueAsset | undefined> {
@@ -425,58 +477,112 @@ async function discoverGameScreenshot(repoRoot: string, slug: string): Promise<C
   return undefined;
 }
 
-async function worktreeGitIdentity(repoRoot: string, worktreeRoot: string): Promise<{ branch?: string; gitCommit?: string }> {
-  const directBranch = repositoryBranch(worktreeRoot);
-  const directCommit = repositoryHead(worktreeRoot);
-  if (directBranch || directCommit) return { branch: directBranch, gitCommit: directCommit };
+function worktreeRegistryKey(registeredPath: string): string {
+  return new Bun.CryptoHasher("sha256").update(registeredPath).digest("hex");
+}
+
+export function mappedWorktreePath(registeredPath: string, worktreesRoot?: string, worktreesHostRoot?: string): string | undefined {
+  if (!worktreesRoot || !worktreesHostRoot) return registeredPath;
+  const host = resolve(worktreesHostRoot);
+  const registered = resolve(registeredPath);
+  if (registered !== host && !registered.startsWith(`${host}${sep}`)) return undefined;
+  const mapped = resolve(worktreesRoot, relative(host, registered));
+  const root = resolve(worktreesRoot);
+  return mapped === root || mapped.startsWith(`${root}${sep}`) ? mapped : undefined;
+}
+
+async function rememberedWorktree(
+  repoRoot: string,
+  registeredPath: string,
+  origin: ArtifactOrigin,
+): Promise<Omit<BoundWorktree, "root" | "origin" | "gitCommit"> | undefined> {
   try {
-    const pointer = (await readFile(join(worktreeRoot, ".git"), "utf8")).trim();
-    const gitDirectory = pointer.match(/^gitdir:\s*(.+)$/)?.[1];
-    const worktreeId = gitDirectory ? basename(gitDirectory) : "";
-    if (!/^[A-Za-z0-9._-]+$/.test(worktreeId)) return {};
-    const head = (await readFile(join(repoRoot, ".git", "worktrees", worktreeId, "HEAD"), "utf8")).trim();
-    const branch = head.startsWith("ref: refs/heads/") ? head.slice("ref: refs/heads/".length) : undefined;
-    const gitCommit = branch ? repositoryHead(repoRoot, branch) : (/^[0-9a-f]{40}$/.test(head) ? head : undefined);
-    return { branch, gitCommit };
+    const registry = join(gitCommonDirectory(repoRoot), "games-factory", "catalogue-worktrees", `${worktreeRegistryKey(registeredPath)}.json`);
+    const value = await readJson(registry) as WorktreeRegistryRecord;
+    if (value.schemaVersion !== 1 || value.registeredPath !== registeredPath || !isSlug(text(value.game))) return undefined;
+    const rememberedVersions: CatalogueVersion[] = [];
+    for (const candidate of Array.isArray(value.releases) ? value.releases : []) {
+      if (!candidate || typeof candidate !== "object") continue;
+      const release = candidate as Record<string, unknown>;
+      const version = text(release.version);
+      const versionCode = Number(release.versionCode);
+      const gitCommit = text(release.gitCommit);
+      const builtAt = text(release.builtAt);
+      const knownPlatforms = Array.isArray(release.platforms)
+        ? release.platforms.filter((platform): platform is "web" | "apk" => platform === "web" || platform === "apk")
+        : [];
+      if (!isSemver(version) || !Number.isSafeInteger(versionCode) || versionCode < 1 ||
+        (gitCommit && !/^[0-9a-f]{40}$/.test(gitCommit)) || !Number.isFinite(Date.parse(builtAt))) continue;
+      rememberedVersions.push({
+        id: releaseId(version, origin, gitCommit || undefined),
+        version,
+        versionCode,
+        lifecycle: "WORKTREE_BUILD",
+        gitCommit: gitCommit || undefined,
+        builtAt,
+        source: origin,
+        knownPlatforms,
+        availability: "unreachable",
+        problem: "This worktree is registered in Git, but its storage is not mounted or readable.",
+      });
+    }
+    return {
+      game: text(value.game),
+      name: text(value.name, text(value.game)),
+      status: text(value.status, "unknown"),
+      rememberedVersions: sortVersions(rememberedVersions),
+    };
   } catch {
-    return {};
+    return undefined;
   }
 }
 
-async function discoverBoundWorktrees(repoRoot: string, worktreesRoot?: string): Promise<BoundWorktree[]> {
-  if (!worktreesRoot) return [];
-  let entries;
-  try {
-    entries = await readdir(worktreesRoot, { withFileTypes: true });
-  } catch {
-    return [];
-  }
+async function discoverBoundWorktrees(repoRoot: string, worktreesRoot?: string, worktreesHostRoot?: string): Promise<BoundWorktree[]> {
   const worktrees: BoundWorktree[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const root = join(worktreesRoot, entry.name);
+  let registered;
+  try {
+    registered = listWorktrees(repoRoot);
+  } catch {
+    return worktrees;
+  }
+  for (const entry of registered) {
+    if (entry.bare || resolve(entry.path) === resolve(repoRoot)) continue;
+    const root = mappedWorktreePath(entry.path, worktreesRoot, worktreesHostRoot);
+    const origin: ArtifactOrigin = {
+      kind: "worktree",
+      label: entry.branch ? `Worktree · ${entry.branch}` : `Worktree · ${basename(entry.path)}`,
+      branch: entry.branch,
+      registeredPath: entry.path,
+      reachable: false,
+    };
     try {
+      if (!root) throw new Error("worktree path is outside the configured mount");
       const game = (await readFile(join(root, ".gf", "worktree-game"), "utf8")).trim();
       if (!isSlug(game) || !(await Bun.file(join(root, "games", game, "game.yaml")).exists())) continue;
-      const { branch, gitCommit } = await worktreeGitIdentity(repoRoot, root);
+      origin.reachable = true;
       worktrees.push({
         root,
         game,
-        gitCommit,
-        origin: {
-          kind: "worktree",
-          label: branch ? `Worktree · ${branch}` : `Worktree · ${basename(root)}`,
-          branch,
-        },
+        gitCommit: entry.head,
+        origin,
+        rememberedVersions: [],
       });
     } catch {
-      // Only healthy, explicitly game-bound worktrees are eligible sources.
+      const remembered = await rememberedWorktree(repoRoot, entry.path, origin);
+      if (remembered) worktrees.push({ ...remembered, gitCommit: entry.head, origin });
     }
   }
-  return worktrees.sort((a, b) => a.game.localeCompare(b.game) || a.root.localeCompare(b.root));
+  return worktrees.sort((a, b) => a.game.localeCompare(b.game) ||
+    (a.origin.registeredPath ?? "").localeCompare(b.origin.registeredPath ?? ""));
 }
 
-export async function loadCatalogue(repoRoot: string, catalogueRoot: string, runtimeRoot: string, worktreesRoot?: string): Promise<Catalogue> {
+export async function loadCatalogue(
+  repoRoot: string,
+  catalogueRoot: string,
+  runtimeRoot: string,
+  worktreesRoot?: string,
+  worktreesHostRoot?: string,
+): Promise<Catalogue> {
   const gamesRoot = join(repoRoot, "games");
   const games: CatalogueGame[] = [];
   const branch = repositoryBranch(repoRoot);
@@ -485,6 +591,7 @@ export async function loadCatalogue(repoRoot: string, catalogueRoot: string, run
     kind: "repository",
     label: branch ? `Repository · ${branch}` : "Repository",
     branch,
+    reachable: true,
   };
   for (const entry of await readdir(gamesRoot, { withFileTypes: true })) {
     if (!entry.isDirectory() || !isSlug(entry.name)) continue;
@@ -493,7 +600,7 @@ export async function loadCatalogue(repoRoot: string, catalogueRoot: string, run
     try {
       const yaml = Bun.YAML.parse(await Bun.file(manifestPath).text()) as GameYaml;
       if (yaml.id !== entry.name) continue;
-      let versions = await loadVersions(repoRoot, catalogueRoot, entry.name);
+      let versions = await loadVersions(repoRoot, catalogueRoot, entry.name, repositoryOrigin);
       const filesystemWeb = await discoverFilesystemWeb(repoRoot, runtimeRoot, entry.name, repositoryOrigin);
       const filesystemApk = await discoverFilesystemApk(repoRoot, entry.name, repositoryOrigin);
       versions = await mergeFilesystemWeb(versions, filesystemWeb, gitCommit);
@@ -510,12 +617,28 @@ export async function loadCatalogue(repoRoot: string, catalogueRoot: string, run
       // Keep malformed manifests outside the public catalogue.
     }
   }
-  for (const worktree of await discoverBoundWorktrees(repoRoot, worktreesRoot)) {
+  for (const worktree of await discoverBoundWorktrees(repoRoot, worktreesRoot, worktreesHostRoot)) {
     try {
-      const yaml = Bun.YAML.parse(await Bun.file(join(worktree.root, "games", worktree.game, "game.yaml")).text()) as GameYaml;
-      if (yaml.id !== worktree.game) continue;
-      const game = games.find((item) => item.slug === worktree.game);
-      if (!game) continue;
+      const yaml = worktree.root
+        ? Bun.YAML.parse(await Bun.file(join(worktree.root, "games", worktree.game, "game.yaml")).text()) as GameYaml
+        : undefined;
+      if (yaml && yaml.id !== worktree.game) continue;
+      let game = games.find((item) => item.slug === worktree.game);
+      if (!game) {
+        game = {
+          slug: worktree.game,
+          name: yaml ? text(yaml.play_app_name, worktree.game) : text(worktree.name, worktree.game),
+          status: yaml ? text(yaml.status, "unknown") : text(worktree.status, "unknown"),
+          versions: [],
+        };
+        games.push(game);
+      }
+      if (!worktree.root) {
+        const byId = new Map(game.versions.map((version) => [version.id, version]));
+        for (const version of worktree.rememberedVersions) byId.set(version.id, version);
+        game.versions = sortVersions([...byId.values()]);
+        continue;
+      }
       game.screenshot ??= await discoverGameScreenshot(worktree.root, worktree.game);
       const filesystemWeb = await discoverFilesystemWeb(worktree.root, runtimeRoot, worktree.game, worktree.origin);
       const filesystemApk = await discoverFilesystemApk(worktree.root, worktree.game, worktree.origin);
@@ -534,10 +657,10 @@ export function findGame(catalogue: Catalogue, slug: string): CatalogueGame | un
   return catalogue.games.find((game) => game.slug === slug);
 }
 
-export function findVersion(game: CatalogueGame, version: string): CatalogueVersion | undefined {
-  return game.versions.find((item) => item.version === version);
+export function findVersion(game: CatalogueGame, id: string): CatalogueVersion | undefined {
+  return game.versions.find((item) => item.id === id);
 }
 
 export function defaultVersion(game: CatalogueGame): CatalogueVersion | undefined {
-  return game.versions.find((version) => version.availability === "available") ?? game.versions[0];
+  return game.versions[0];
 }

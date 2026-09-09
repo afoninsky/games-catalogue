@@ -2,7 +2,8 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { changelog } from "./git.ts";
-import { defaultVersion, findGame, findVersion, loadCatalogue } from "./catalogue.ts";
+import { defaultVersion, findGame, findVersion } from "./catalogue.ts";
+import { createCatalogueIndex, type CatalogueIndex } from "./catalogue-index.ts";
 import type { Catalogue } from "./model.ts";
 import { existingRegularFileInside, isSemver, isSlug } from "./paths.ts";
 import { renderGame, renderHome, renderNotFound } from "./ui.ts";
@@ -13,6 +14,9 @@ export interface AppOptions {
   catalogueRoot: string;
   runtimeRoot: string;
   catalogue?: Catalogue;
+  catalogueIndex?: CatalogueIndex;
+  worktreesHostRoot?: string;
+  refreshIntervalMs?: number;
 }
 
 const htmlHeaders = {
@@ -58,12 +62,20 @@ async function clientBundle(): Promise<Blob> {
 }
 
 export async function createApp(options: AppOptions): Promise<(request: Request) => Promise<Response>> {
-  const catalogue = options.catalogue ?? await loadCatalogue(options.repoRoot, options.catalogueRoot, options.runtimeRoot, options.worktreesRoot);
+  const index = options.catalogueIndex ?? (options.catalogue
+    ? {
+      current: () => options.catalogue!,
+      status: () => ({ lastSuccessfulRefreshAt: new Date().toISOString(), lastRefreshDurationMs: 0 }),
+      reconcile: async () => false,
+      dispose: () => {},
+    }
+    : await createCatalogueIndex(options));
   const bundledClient = await clientBundle();
   const tablerCss = resolve(import.meta.dir, "../node_modules/@tabler/core/dist/css/tabler.min.css");
   const catalogueCss = join(import.meta.dir, "catalogue.css");
 
   const handleRequest = async (request: Request): Promise<Response> => {
+    const catalogue = index.current();
     const url = new URL(request.url);
     const segments = url.pathname.split("/").filter(Boolean);
     const methodAllowed = request.method === "GET" || request.method === "HEAD";
@@ -71,7 +83,7 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
 
     if (url.pathname === "/healthz") {
       const playable = catalogue.games.reduce((sum, game) => sum + game.versions.filter((version) => version.availability === "available").length, 0);
-      return Response.json({ status: "ok", games: catalogue.games.length, playableVersions: playable }, { headers: { "cache-control": "no-store" } });
+      return Response.json({ status: "ok", games: catalogue.games.length, playableVersions: playable, refresh: index.status() }, { headers: { "cache-control": "no-store" } });
     }
     if (url.pathname === "/favicon.ico") {
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=3600" } });
@@ -116,17 +128,19 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
       }
       if (segments.length === 2) {
         const selected = defaultVersion(game);
-        return selected ? redirect(`/games/${slug}/versions/${selected.version}`) : html(renderNotFound(catalogue), 404);
+        return selected ? redirect(`/games/${slug}/versions/${encodeURIComponent(selected.id)}`) : html(renderNotFound(catalogue), 404);
       }
       if (segments.length === 4 && segments[2] === "versions") {
         const versionName = decode(segments[3] ?? "");
         if (!versionName || !isSemver(versionName)) return html(renderNotFound(catalogue), 404);
         const selected = findVersion(game, versionName);
         if (!selected) return html(renderNotFound(catalogue), 404);
-        const selectedIndex = game.versions.findIndex((version) => version.version === selected.version);
-        const previous = [...game.versions]
-          .slice(selectedIndex + 1)
-          .find((version) => version.gitCommit)?.gitCommit;
+        const selectedIndex = game.versions.findIndex((version) => version.id === selected.id);
+        const previous = [...game.versions].slice(selectedIndex + 1).find((version) => {
+          if (!version.gitCommit || version.source.kind !== selected.source.kind) return false;
+          if (selected.source.kind === "repository") return true;
+          return version.source.registeredPath === selected.source.registeredPath;
+        })?.gitCommit;
         const changes = selected.gitCommit ? changelog(options.repoRoot, slug, selected.gitCommit, previous) : [];
         return html(renderGame(catalogue, game, selected, changes));
       }
@@ -139,7 +153,7 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
       const game = findGame(catalogue, slug);
       const version = game && findVersion(game, versionName);
       const apk = version?.manifest?.apk ?? version?.filesystemApk;
-      if (!version || !apk) return new Response("Not found", { status: 404 });
+      if (!version || !apk || !version.source.reachable) return new Response("Not found", { status: 404 });
       try {
         const root = version.manifest ? options.catalogueRoot : version.filesystemApk?.repositoryRoot;
         if (!root) return new Response("Not found", { status: 404 });
@@ -166,7 +180,7 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
       if (!slug || !versionName || !isSlug(slug) || !isSemver(versionName)) return new Response("Not found", { status: 404 });
       const game = findGame(catalogue, slug);
       const version = game && findVersion(game, versionName);
-      if (!version || version.availability !== "available" || (!version.manifest && !version.filesystemWeb)) return new Response("Not found", { status: 404 });
+      if (!version || !version.source.reachable || version.availability !== "available" || (!version.manifest && !version.filesystemWeb)) return new Response("Not found", { status: 404 });
       const requested = segments.slice(3).map((segment) => decode(segment)).join("/") || "index.html";
       if (requested.includes("..") || requested.includes("\\") || requested.includes("\0")) return new Response("Not found", { status: 404 });
       try {
@@ -221,10 +235,11 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
 if (import.meta.main) {
   const repoRoot = resolve(process.env.GF_REPO_ROOT ?? join(import.meta.dir, "../../games-factory"));
   const worktreesRoot = process.env.GF_WORKTREES_ROOT ? resolve(process.env.GF_WORKTREES_ROOT) : undefined;
+  const worktreesHostRoot = process.env.GF_WORKTREES_HOST_ROOT ? resolve(process.env.GF_WORKTREES_HOST_ROOT) : undefined;
   const catalogueRoot = resolve(process.env.GF_CATALOGUE_ROOT ?? join(repoRoot, ".gf", "catalogue", "v1"));
   const runtimeBase = resolve(process.env.GF_CATALOGUE_RUNTIME_ROOT ?? tmpdir());
   const runtimeRoot = await mkdtemp(join(runtimeBase, "games-catalogue-"));
-  const fetch = await createApp({ repoRoot, worktreesRoot, catalogueRoot, runtimeRoot });
+  const fetch = await createApp({ repoRoot, worktreesRoot, worktreesHostRoot, catalogueRoot, runtimeRoot });
   const port = Number(process.env.PORT ?? "8080");
   const hostname = process.env.HOST ?? "127.0.0.1";
   Bun.serve({ hostname, port, fetch });

@@ -9,6 +9,17 @@ export interface WebVersionMetadata {
   versionCode: number;
 }
 
+const sidecarVerificationCache = new Map<string, { fingerprint: string; sha256: string }>();
+
+async function artifactFingerprint(path: string): Promise<string> {
+  const [artifact, sidecar] = await Promise.all([
+    stat(path, { bigint: true }),
+    stat(`${path}.sha256`, { bigint: true }),
+  ]);
+  return [artifact.dev, artifact.ino, artifact.size, artifact.mtimeNs, artifact.ctimeNs,
+    sidecar.dev, sidecar.ino, sidecar.size, sidecar.mtimeNs, sidecar.ctimeNs].join(":");
+}
+
 function run(command: string[]): string {
   const result = Bun.spawnSync(command, { stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0) {
@@ -18,11 +29,15 @@ function run(command: string[]): string {
 }
 
 export async function verifyArtifactSidecar(path: string): Promise<string> {
+  const fingerprint = await artifactFingerprint(path);
+  const cached = sidecarVerificationCache.get(path);
+  if (cached?.fingerprint === fingerprint) return cached.sha256;
   const actual = await sha256File(path);
   const expected = (await readFile(`${path}.sha256`, "utf8")).trim().split(/\s+/)[0];
   if (!expected || !isSha256(expected) || expected !== actual) {
     throw new Error("web archive checksum mismatch");
   }
+  sidecarVerificationCache.set(path, { fingerprint, sha256: actual });
   return actual;
 }
 

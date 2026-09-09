@@ -6,6 +6,7 @@ services:
     environment:
       GF_REPO_ROOT: /repo
       GF_WORKTREES_ROOT: /worktrees
+      GF_WORKTREES_HOST_ROOT: ${GF_WORKTREES_HOST_ROOT:-/home/codex/projects}
       HOST: 0.0.0.0
       PORT: "8080"
     ports:

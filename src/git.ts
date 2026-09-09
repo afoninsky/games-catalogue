@@ -1,6 +1,6 @@
 import type { ChangeEntry } from "./model.ts";
 
-function runGit(repoRoot: string, args: string[]): string {
+function runGitRaw(repoRoot: string, args: string[]): string {
   const result = Bun.spawnSync(["git", "-C", repoRoot, ...args], {
     stdout: "pipe",
     stderr: "pipe",
@@ -9,7 +9,55 @@ function runGit(repoRoot: string, args: string[]): string {
   if (result.exitCode !== 0) {
     throw new Error(result.stderr.toString().trim() || `git ${args[0]} failed`);
   }
-  return result.stdout.toString().trim();
+  return result.stdout.toString();
+}
+
+function runGit(repoRoot: string, args: string[]): string {
+  return runGitRaw(repoRoot, args).trim();
+}
+
+export interface GitWorktree {
+  path: string;
+  head?: string;
+  branch?: string;
+  detached: boolean;
+  bare: boolean;
+  locked?: string;
+  prunable?: string;
+}
+
+export function parseWorktreeList(output: string): GitWorktree[] {
+  const records = output.split("\0\0").filter(Boolean);
+  return records.map((record) => {
+    const fields = record.split("\0").filter(Boolean);
+    const first = fields.shift();
+    if (!first?.startsWith("worktree ")) throw new Error("Git worktree record is missing its path");
+    const item: GitWorktree = {
+      path: first.slice("worktree ".length),
+      detached: false,
+      bare: false,
+    };
+    for (const field of fields) {
+      const separator = field.indexOf(" ");
+      const key = separator === -1 ? field : field.slice(0, separator);
+      const value = separator === -1 ? "" : field.slice(separator + 1);
+      if (key === "HEAD" && /^[0-9a-f]{40}$/.test(value)) item.head = value;
+      else if (key === "branch" && value.startsWith("refs/heads/")) item.branch = value.slice("refs/heads/".length);
+      else if (key === "detached") item.detached = true;
+      else if (key === "bare") item.bare = true;
+      else if (key === "locked") item.locked = value;
+      else if (key === "prunable") item.prunable = value;
+    }
+    return item;
+  });
+}
+
+export function listWorktrees(repoRoot: string): GitWorktree[] {
+  return parseWorktreeList(runGitRaw(repoRoot, ["worktree", "list", "--porcelain", "-z", "--expire=now"]));
+}
+
+export function gitCommonDirectory(repoRoot: string): string {
+  return runGit(repoRoot, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 }
 
 export function githubRepositoryUrl(origin: string): string | undefined {

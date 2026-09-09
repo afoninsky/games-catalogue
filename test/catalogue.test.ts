@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
-import { loadCatalogue } from "../src/catalogue.ts";
+import { loadCatalogue, sortVersions } from "../src/catalogue.ts";
 import { sha256File, treeSha256 } from "../src/integrity.ts";
 import { existingRegularFileInside, isSemver, resolveInside } from "../src/paths.ts";
 
@@ -108,7 +108,7 @@ describe("catalogue integrity", () => {
     const catalogue = await loadCatalogue(value.repo, value.catalogue, join(value.repo, ".runtime"));
     expect(catalogue.games).toHaveLength(1);
     expect(catalogue.games[0]?.versions[0]?.availability).toBe("available");
-    expect(catalogue.games[0]?.versions[0]?.generatedAt).toBeString();
+    expect(catalogue.games[0]?.versions[0]?.builtAt).toBeString();
     expect(catalogue.games[0]?.icon).toMatchObject({ root: "repository", path: "games/test-game/icon.png" });
     expect(catalogue.games[0]?.screenshot).toMatchObject({ root: "repository", path: "games/test-game/screenshot.png" });
   });
@@ -139,7 +139,7 @@ describe("catalogue integrity", () => {
       version: "1.2.3",
       versionCode: 7,
       availability: "available",
-      generatedAt: expect.any(String),
+      builtAt: expect.any(String),
       filesystemWeb: { sourceSha256: "d".repeat(64) },
     });
   });
@@ -170,10 +170,11 @@ describe("catalogue integrity", () => {
     const catalogue = await loadCatalogue(value.repo, value.catalogue, join(value.repo, ".runtime"), dirname(value.repo));
     const versions = catalogue.games[0]?.versions ?? [];
     const worktreeVersions = versions.filter((version) => version.lifecycle === "WORKTREE_BUILD");
-    expect(versions.find((version) => version.version === "1.2.3")).toMatchObject({ availability: "unpublished" });
+    expect(versions.find((version) => version.id === "1.2.3")).toMatchObject({ availability: "unpublished" });
     expect(worktreeVersions).toHaveLength(2);
     expect(new Set(worktreeVersions.map((version) => version.filesystemWeb?.repositoryRoot))).toEqual(new Set([newer, older]));
-    expect(worktreeVersions.every((version) => version.version.startsWith("1.2.3-worktree."))).toBe(true);
+    expect(worktreeVersions.every((version) => version.version === "1.2.3")).toBe(true);
+    expect(new Set(worktreeVersions.map((version) => version.id)).size).toBe(2);
   });
 
   test("discovers verified web and APK artifacts from a bound game worktree", async () => {
@@ -202,24 +203,25 @@ describe("catalogue integrity", () => {
     const catalogue = await loadCatalogue(value.repo, value.catalogue, join(value.repo, ".runtime"), dirname(value.repo));
     const revision = git(value.repo, "rev-parse", "feature/test-game").slice(0, 8);
     expect(catalogue.games[0]?.versions.find((version) => version.lifecycle === "WORKTREE_BUILD")).toMatchObject({
-      version: `1.2.3-worktree.feature-test-game.${revision}`,
+      id: `1.2.3-worktree.feature-test-game.${revision}`,
+      version: "1.2.3",
       versionCode: 7,
       lifecycle: "WORKTREE_BUILD",
       availability: "available",
       gitCommit: git(value.repo, "rev-parse", "feature/test-game"),
       filesystemWeb: {
         repositoryRoot: worktree,
-        origin: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game" },
+        origin: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game", registeredPath: worktree, reachable: true },
       },
       filesystemApk: {
         repositoryRoot: worktree,
         packageName: "example.test",
-        origin: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game" },
+        origin: { kind: "worktree", label: "Worktree · feature/test-game", branch: "feature/test-game", registeredPath: worktree, reachable: true },
       },
     });
   });
 
-  test("does not resurrect a game deleted from the primary repository", async () => {
+  test("discovers a worktree-only game through Git registration", async () => {
     const value = await fixture();
     const worktree = join(dirname(value.repo), "deprecated-game-worktree");
     git(value.repo, "init", "-q");
@@ -240,7 +242,44 @@ describe("catalogue integrity", () => {
       dirname(value.repo),
     );
 
-    expect(catalogue.games).toEqual([]);
+    expect(catalogue.games).toHaveLength(1);
+    expect(catalogue.games[0]).toMatchObject({ slug: "test-game", name: "Test Game" });
+    expect(catalogue.games[0]?.versions).toHaveLength(1);
+  });
+
+  test("keeps a registered build visible when its worktree is unreachable", async () => {
+    const value = await fixture();
+    await rm(value.manifest);
+    git(value.repo, "init", "-q");
+    git(value.repo, "config", "user.name", "Catalogue Test");
+    git(value.repo, "config", "user.email", "catalogue@example.test");
+    git(value.repo, "add", ".");
+    git(value.repo, "commit", "-qm", "test fixture");
+    const worktree = join(dirname(value.repo), "offline-worktree");
+    git(value.repo, "worktree", "add", "-q", "-b", "feature/offline", worktree);
+    const commit = git(worktree, "rev-parse", "HEAD");
+    const key = new Bun.CryptoHasher("sha256").update(worktree).digest("hex");
+    const registry = join(value.repo, ".git", "games-factory", "catalogue-worktrees");
+    await mkdir(registry, { recursive: true });
+    await writeFile(join(registry, `${key}.json`), JSON.stringify({
+      schemaVersion: 1,
+      registeredPath: worktree,
+      game: "test-game",
+      name: "Test Game",
+      status: "testing",
+      branch: "feature/offline",
+      gitCommit: commit,
+      releases: [{ version: "1.4.0", versionCode: 9, gitCommit: commit, builtAt: "2026-01-04T00:00:00Z", platforms: ["web", "apk"] }],
+    }));
+    await rm(worktree, { recursive: true, force: true });
+
+    const catalogue = await loadCatalogue(value.repo, value.catalogue, join(value.repo, ".runtime"));
+    expect(catalogue.games[0]?.versions[0]).toMatchObject({
+      version: "1.4.0",
+      availability: "unreachable",
+      knownPlatforms: ["web", "apk"],
+      source: { kind: "worktree", branch: "feature/offline", registeredPath: worktree, reachable: false },
+    });
   });
 });
 
@@ -252,6 +291,16 @@ test("catalogue paths cannot escape their root", () => {
 test("catalogue version validation accepts worktree pre-releases", () => {
   expect(isSemver("1.2.3-worktree.feature-test-game.abcdef12")).toBe(true);
   expect(isSemver("1.2-worktree.feature")).toBe(false);
+});
+
+test("latest release uses semantic version before build time", () => {
+  const source = { kind: "repository" as const, label: "Repository", reachable: true };
+  const versions = sortVersions([
+    { id: "1.3.0-old", version: "1.3.0", versionCode: 3, lifecycle: "TEST", source, builtAt: "2026-01-01T00:00:00Z", availability: "available" },
+    { id: "1.2.0-new", version: "1.2.0", versionCode: 2, lifecycle: "TEST", source, builtAt: "2026-02-01T00:00:00Z", availability: "available" },
+    { id: "1.3.0-new", version: "1.3.0", versionCode: 4, lifecycle: "TEST", source, builtAt: "2026-01-02T00:00:00Z", availability: "available" },
+  ]);
+  expect(versions.map((version) => version.id)).toEqual(["1.3.0-new", "1.3.0-old", "1.2.0-new"]);
 });
 
 test("catalogue symlinks cannot escape their root", async () => {

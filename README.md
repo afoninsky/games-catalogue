@@ -1,10 +1,10 @@
 # Games catalogue
 
 The catalogue is a persistent artifact registry and browser test bench for Games
-Factory builds. Games Factory pushes build metadata, Flutter web archives, and
-qualified debug APKs through the HTTP interface. The catalogue validates and
-stores those inputs on its mounted data volume; it does not mount, inspect, or
-periodically scan the Games Factory repository or its worktrees.
+Factory builds. Games Factory pushes release declarations, Flutter web archives,
+and qualified debug APKs through the HTTP interface. The catalogue validates
+and stores those inputs on its mounted data volume; it does not mount, inspect,
+or periodically scan the Games Factory repository or its worktrees.
 
 Only the current Games Factory contracts are supported:
 
@@ -139,22 +139,12 @@ Create `build.json` from Games Factory-owned metadata:
   "version": "1.2.3",
   "versionCode": 7,
   "builtAt": "2026-09-09T12:00:00Z",
-  "gitCommit": "0123456789abcdef0123456789abcdef01234567",
-  "sourceLabel": "feature/example",
   "game": {
     "name": "Example Game",
     "status": "testing",
     "packageName": "com.example.game",
     "issueUrl": "https://github.com/example/games/issues/new"
-  },
-  "changes": [
-    {
-      "hash": "0123456789abcdef0123456789abcdef01234567",
-      "subject": "Add the example build",
-      "author": "Games Factory",
-      "date": "2026-09-09T11:55:00Z"
-    }
-  ]
+  }
 }
 ```
 

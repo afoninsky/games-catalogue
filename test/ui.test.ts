@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Catalogue, CatalogueVersion } from "../src/model.ts";
-import { renderHome } from "../src/ui.ts";
+import { renderGame, renderHome } from "../src/ui.ts";
 
 function build(id: string, builtAt: string, version: string): CatalogueVersion {
   return {
@@ -9,7 +9,6 @@ function build(id: string, builtAt: string, version: string): CatalogueVersion {
     version,
     versionCode: Number(version.replaceAll(".", "")),
     builtAt,
-    changes: [],
   };
 }
 
@@ -40,5 +39,14 @@ describe("catalogue home", () => {
     expect(page.indexOf("Newer Game")).toBeLessThan(page.indexOf("Older Game"));
     expect(page).toContain("v1.0.0");
     expect(page).not.toContain("v2.0.0");
+  });
+
+  test("does not render deprecated commit metadata on game pages", () => {
+    const version = build("a", "2026-09-09T12:00:00Z", "1.2.3");
+    const game = { slug: "example", name: "Example", status: "prototype", versions: [version] };
+    const page = renderGame({ games: [game] }, game, version);
+
+    expect(page).not.toContain("Published build metadata");
+    expect(page).not.toContain("Changes in v1.2.3");
   });
 });

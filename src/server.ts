@@ -240,7 +240,7 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
       if (segments.length === 4 && segments[2] === "builds") {
         const sourceSha256 = decode(segments[3] ?? "");
         const selected = sourceSha256 && isSha256(sourceSha256) ? findVersion(game, sourceSha256) : undefined;
-        return selected ? html(renderGame(catalogue, game, selected, selected.changes)) : html(renderNotFound(catalogue), 404);
+        return selected ? html(renderGame(catalogue, game, selected)) : html(renderNotFound(catalogue), 404);
       }
     }
 

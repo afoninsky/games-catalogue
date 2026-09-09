@@ -57,7 +57,7 @@ const removeHelp = `Remove one complete release from the catalogue.
 Usage:
   game-catalogue remove GAME SOURCE_SHA [--yes] [--json]
 
-The full 64-character source SHA is required. Removal covers build metadata,
+The full 64-character source SHA is required. Removal covers release data,
 web, APK, and receipt. Shared content-addressed blobs remain while referenced.
 Interactive use asks for confirmation; non-interactive agents must pass --yes.`;
 

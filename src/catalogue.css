@@ -111,8 +111,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, select:focus-visib
 .tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag-list span { padding: 4px 7px; color: #556176; background: #e9edf4; border-radius: 5px; font: 650 10px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .header-actions { display: flex; flex-wrap: wrap; gap: 9px; }
-.player-card, .changes-card { max-width: 1400px; margin: 0 auto 18px; border-color: var(--line); box-shadow: 0 7px 28px rgb(31 45 61 / 5%); }
-.player-card { overflow: hidden; }
+.player-card { max-width: 1400px; margin: 0 auto 18px; overflow: hidden; border-color: var(--line); box-shadow: 0 7px 28px rgb(31 45 61 / 5%); }
 .player-toolbar { display: flex; align-items: center; justify-content: space-between; min-height: 49px; padding: 7px 11px 7px 17px; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 700; }
 .player-actions { display: flex; align-items: center; gap: 2px; }
 .new-window-link { display: inline-flex; align-items: center; gap: 5px; margin-right: 5px; padding: 7px 8px; color: #65738a; border-radius: 7px; text-decoration: none; }
@@ -128,23 +127,6 @@ a:focus-visible, button:focus-visible, summary:focus-visible, select:focus-visib
 .player-unavailable h2 { margin: 14px 0 4px; color: #f3f6fa; }
 .player-unavailable p { max-width: 520px; color: #8f9daf; }
 .unavailable-icon { display: grid; width: 42px; height: 42px; place-items: center; color: #bbc2cc; border: 1px solid #657084; border-radius: 50%; font-size: 20px; font-weight: 800; }
-.changes-card { overflow: hidden; }
-.changes-card summary { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 66px; padding: 13px 48px 13px 20px; cursor: pointer; list-style: none; position: relative; }
-.changes-card summary::-webkit-details-marker { display: none; }
-.changes-card summary::after { position: absolute; right: 21px; top: 50%; width: 8px; height: 8px; border-right: 2px solid #718096; border-bottom: 2px solid #718096; content: ""; transform: translateY(-70%) rotate(45deg); transition: transform .16s ease; }
-.changes-card[open] summary::after { transform: translateY(-25%) rotate(225deg); }
-.changes-card summary > span:first-child { display: grid; gap: 3px; }
-.changes-card summary strong { font-size: 14px; }
-.changes-meta { display: grid; justify-items: end; gap: 2px; min-width: 0; color: var(--muted); font-size: 11px; text-align: right; }
-.latest-change { overflow: hidden; max-width: min(50vw, 620px); color: #344258; font-size: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-.latest-change code, .change-list code { color: #66758a; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.changes-card .card-body { padding: 20px 24px 24px; border-top: 1px solid var(--line); }
-.change-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
-.change-list li { display: grid; grid-template-columns: 22px 1fr; gap: 4px; position: relative; padding: 0 0 18px; }
-.change-list li:not(:last-child)::before { position: absolute; top: 10px; bottom: -2px; left: 5px; width: 1px; background: #d9e1eb; content: ""; }
-.commit-mark { z-index: 1; width: 11px; height: 11px; margin-top: 5px; background: #fff; border: 3px solid #7088f5; border-radius: 50%; }
-.change-list strong { font-size: 13px; }
-.change-list p { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
 .empty-state { padding: 28px; background: #f9fafc; border: 1px dashed #cfd8e5; border-radius: 9px; text-align: center; }
 .empty-state h2, .empty-state h3 { margin: 0 0 5px; }
 .empty-state p { margin: 0; color: var(--muted); font-size: 13px; }
@@ -183,9 +165,6 @@ a:focus-visible, button:focus-visible, summary:focus-visible, select:focus-visib
   .player-frame { height: 67vh; min-height: 420px; }
   .new-window-link { font-size: 0; }
   .new-window-link .icon { width: 19px; }
-  .changes-card summary { align-items: flex-start; flex-direction: column; gap: 5px; }
-  .changes-meta { align-items: start; justify-items: start; width: 100%; text-align: left; }
-  .latest-change { max-width: calc(100vw - 95px); }
 }
 
 @media (max-width: 560px) {

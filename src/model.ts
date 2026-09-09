@@ -1,10 +1,3 @@
-export interface ChangeEntry {
-  hash: string;
-  subject: string;
-  author: string;
-  date: string;
-}
-
 export interface GameDescriptor {
   name: string;
   status: string;
@@ -17,10 +10,7 @@ export interface BuildDeclaration {
   version: string;
   versionCode: number;
   builtAt: string;
-  gitCommit?: string;
-  sourceLabel?: string;
   game: GameDescriptor;
-  changes?: ChangeEntry[];
 }
 
 export interface GamesFactoryApkReceipt {
@@ -60,9 +50,6 @@ export interface CatalogueVersion {
   version: string;
   versionCode: number;
   builtAt: string;
-  gitCommit?: string;
-  sourceLabel?: string;
-  changes: ChangeEntry[];
   web?: StoredWebArtifact;
   apk?: StoredApkArtifact;
 }

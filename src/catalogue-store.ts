@@ -8,7 +8,6 @@ import type {
   Catalogue,
   CatalogueGame,
   CatalogueVersion,
-  ChangeEntry,
   GamesFactoryApkReceipt,
   StoredApkArtifact,
   StoredWebArtifact,
@@ -26,10 +25,9 @@ interface StoredGame {
   updatedAt: string;
 }
 
-interface StoredRelease extends Omit<BuildDeclaration, "game" | "changes"> {
+interface StoredRelease extends Omit<BuildDeclaration, "game"> {
   game: string;
   sourceSha256: string;
-  changes: ChangeEntry[];
   updatedAt: string;
 }
 
@@ -78,23 +76,6 @@ function date(value: unknown, field: string): string {
   return text;
 }
 
-function normalizeChanges(value: unknown): ChangeEntry[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > 200) invalid("changes is invalid");
-  return value.map((entry, index) => {
-    if (!entry || typeof entry !== "object") invalid(`changes[${index}] is invalid`);
-    const item = entry as Record<string, unknown>;
-    const hash = requiredText(item.hash, `changes[${index}].hash`, 64);
-    if (!/^[0-9a-f]{7,64}$/.test(hash)) invalid(`changes[${index}].hash is invalid`);
-    return {
-      hash,
-      subject: requiredText(item.subject, `changes[${index}].subject`, 500),
-      author: requiredText(item.author, `changes[${index}].author`, 200),
-      date: date(item.date, `changes[${index}].date`),
-    };
-  });
-}
-
 function normalizeDeclaration(value: unknown): BuildDeclaration {
   if (!value || typeof value !== "object") invalid("build declaration must be an object");
   const item = value as Record<string, unknown>;
@@ -103,8 +84,6 @@ function normalizeDeclaration(value: unknown): BuildDeclaration {
   if (!isSemver(version)) invalid("version must be valid SemVer");
   const versionCode = Number(item.versionCode);
   if (!Number.isSafeInteger(versionCode) || versionCode < 1) invalid("versionCode is invalid");
-  const gitCommit = optionalText(item.gitCommit, "gitCommit", 40);
-  if (gitCommit && !/^[0-9a-f]{40}$/.test(gitCommit)) invalid("gitCommit is invalid");
   if (!item.game || typeof item.game !== "object") invalid("game is invalid");
   const game = item.game as Record<string, unknown>;
   const packageName = optionalText(game.packageName, "game.packageName", 255);
@@ -125,15 +104,12 @@ function normalizeDeclaration(value: unknown): BuildDeclaration {
     version,
     versionCode,
     builtAt: date(item.builtAt, "builtAt"),
-    gitCommit,
-    sourceLabel: optionalText(item.sourceLabel, "sourceLabel", 200),
     game: {
       name: requiredText(game.name, "game.name", 200),
       status: requiredText(game.status, "game.status", 64),
       packageName,
       issueUrl,
     },
-    changes: normalizeChanges(item.changes),
   };
 }
 
@@ -215,7 +191,7 @@ function validStoredRelease(value: unknown, slug: string, sourceSha256: string):
   const item = value as Partial<StoredRelease>;
   return item?.schemaVersion === 1 && item.game === slug && item.sourceSha256 === sourceSha256 &&
     typeof item.version === "string" && isSemver(item.version) && Number.isSafeInteger(item.versionCode) &&
-    typeof item.builtAt === "string" && Array.isArray(item.changes);
+    typeof item.builtAt === "string";
 }
 
 export async function createCatalogueStore(dataRoot: string): Promise<CatalogueStore> {
@@ -286,9 +262,6 @@ export async function createCatalogueStore(dataRoot: string): Promise<CatalogueS
               version: release.version,
               versionCode: release.versionCode,
               builtAt: release.builtAt,
-              gitCommit: release.gitCommit,
-              sourceLabel: release.sourceLabel,
-              changes: release.changes,
               web,
               apk,
             });
@@ -340,9 +313,6 @@ export async function createCatalogueStore(dataRoot: string): Promise<CatalogueS
       version: declaration.version,
       versionCode: declaration.versionCode,
       builtAt: declaration.builtAt,
-      gitCommit: declaration.gitCommit,
-      sourceLabel: declaration.sourceLabel,
-      changes: declaration.changes ?? [],
       updatedAt: now,
     };
     await atomicJson(gamePath, game);

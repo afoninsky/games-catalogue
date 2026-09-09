@@ -24,15 +24,12 @@ function declaration() {
     version: "1.2.3",
     versionCode: 7,
     builtAt: "2026-09-09T12:00:00Z",
-    gitCommit: "b".repeat(40),
-    sourceLabel: "feature/catalogue",
     game: {
       name: "Test Game",
       status: "testing",
       packageName: "example.test.game",
       issueUrl: "https://github.com/example/game/issues/new",
     },
-    changes: [{ hash: "c".repeat(40), subject: "Add a game", author: "Tester", date: "2026-09-09T11:00:00Z" }],
   };
 }
 
@@ -85,7 +82,6 @@ describe("filesystem catalogue store", () => {
       id: source,
       version: "1.2.3",
       versionCode: 7,
-      sourceLabel: "feature/catalogue",
       web: { sha256: expect.any(String) },
       apk: { filename: "test-game-1.2.3-debug.apk", packageName: "example.test.game" },
     });

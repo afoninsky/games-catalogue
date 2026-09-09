@@ -1,4 +1,4 @@
-import type { Catalogue, CatalogueGame, CatalogueVersion, ChangeEntry } from "./model.ts";
+import type { Catalogue, CatalogueGame, CatalogueVersion } from "./model.ts";
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>'"]/g, (character) => ({
@@ -86,7 +86,6 @@ function releaseNavigation(game: CatalogueGame, selected: CatalogueVersion): str
   return game.versions.map((version) => `<a class="release-entry${version.id === selected.id ? " active" : ""}" href="/games/${encodeURIComponent(game.slug)}/builds/${version.id}" ${version.id === selected.id ? 'aria-current="page"' : ""}>
       <span class="release-entry-top"><strong>v${escapeHtml(version.version)}</strong><span>${availabilityLabel(version)}</span></span>
       <span class="release-entry-time">${dateTime(version.builtAt)}</span>
-      ${version.sourceLabel ? `<span class="release-entry-source">${escapeHtml(version.sourceLabel)}</span>` : ""}
       <span class="release-entry-source"><code>${escapeHtml(version.sourceSha256.slice(0, 12))}</code></span>
     </a>`).join("");
 }
@@ -125,7 +124,7 @@ export function renderHome(catalogue: Catalogue): string {
           <header><div><p class="eyebrow">${escapeHtml(game.status)}</p><h2>${escapeHtml(game.name)}</h2></div><span class="game-arrow">${icon("arrow")}</span></header>
           <div class="platform-list">${latest ? platforms(latest).map((platform) => `<span>${platform === "web" ? "Web build" : "Android APK"}</span>`).join("") || "<span>Metadata only</span>" : "<span>No artifacts</span>"}</div>
           <dl class="game-card-meta"><div><dt>Built</dt><dd>${dateTime(latest?.builtAt, "Not yet")}</dd></div><div><dt>Build</dt><dd>${latest ? escapeHtml(String(latest.versionCode)) : "—"}</dd></div></dl>
-          <footer><span>${latest?.sourceLabel ? escapeHtml(latest.sourceLabel) : "Games Factory"}</span><code>${latest ? escapeHtml(latest.sourceSha256.slice(0, 10)) : "—"}</code></footer>
+          <footer><span>Games Factory</span><code>${latest ? escapeHtml(latest.sourceSha256.slice(0, 10)) : "—"}</code></footer>
         </div>`;
       const content = latest
         ? `<a class="game-card-link" href="/games/${encodeURIComponent(game.slug)}/builds/${latest.id}">${body}</a>`
@@ -150,12 +149,7 @@ export function renderHome(catalogue: Catalogue): string {
   </div>`, "Games catalogue", "home-document");
 }
 
-function renderChanges(changes: ChangeEntry[], version: CatalogueVersion): string {
-  if (changes.length === 0) return `<div class="empty-state"><h3>No changes supplied</h3><p>This build is identified by <code>${escapeHtml(version.sourceSha256.slice(0, 12))}</code>.</p></div>`;
-  return `<ol class="change-list">${changes.map((change) => `<li><span class="commit-mark"></span><div><strong>${escapeHtml(change.subject)}</strong><p><code>${escapeHtml(change.hash.slice(0, 8))}</code> · ${escapeHtml(change.author)} · ${dateTime(change.date)}</p></div></li>`).join("")}</ol>`;
-}
-
-export function renderGame(_catalogue: Catalogue, game: CatalogueGame, selected: CatalogueVersion, changes: ChangeEntry[]): string {
+export function renderGame(_catalogue: Catalogue, game: CatalogueGame, selected: CatalogueVersion): string {
   const availablePlatforms = platforms(selected);
   const download = selected.apk
     ? `<a class="btn btn-primary" href="/downloads/${encodeURIComponent(game.slug)}/${selected.id}/apk">${icon("download")} Download APK</a>`
@@ -165,21 +159,15 @@ export function renderGame(_catalogue: Catalogue, game: CatalogueGame, selected:
     : "";
   const playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="Google Play publishing will require a qualified signed Android App Bundle">${icon("store")} Publish to Google Play</button>`;
   const remove = `<button class="btn btn-outline-danger" type="button" data-remove-build data-delete-url="/api/v1/games/${encodeURIComponent(game.slug)}/builds/${selected.id}">${icon("trash")} Remove artifact</button>`;
-  const tags = [game.status, "Games Factory", ...availablePlatforms.map((platform) => platform === "web" ? "Web build" : "Android APK"), `Build ${selected.versionCode}`, selected.gitCommit?.slice(0, 8)].filter((value): value is string => Boolean(value));
+  const tags = [game.status, "Games Factory", ...availablePlatforms.map((platform) => platform === "web" ? "Web build" : "Android APK"), `Build ${selected.versionCode}`];
   const separateWindow = selected.web
     ? `<a class="new-window-link" href="/play/${encodeURIComponent(game.slug)}/${selected.id}/" target="_blank" rel="noopener noreferrer" title="Open game in a separate window">${icon("external")} Open in new window</a>`
     : "";
   const player = selected.web
     ? `<iframe id="game-player" title="Play ${escapeHtml(game.name)} version ${escapeHtml(selected.version)}" src="/play/${encodeURIComponent(game.slug)}/${selected.id}/" sandbox="allow-scripts allow-same-origin allow-pointer-lock allow-downloads"></iframe>`
     : `<div class="player-unavailable"><span class="unavailable-icon">!</span><h2>Browser build unavailable</h2><p>This Games Factory build currently contains only a qualified Android APK.</p></div>`;
-  const latestChange = changes[0];
-  const changeSummary = latestChange
-    ? `<span class="latest-change"><code>${escapeHtml(latestChange.hash.slice(0, 8))}</code> ${escapeHtml(latestChange.subject)}</span><span>${changes.length} ${changes.length === 1 ? "commit" : "commits"}</span>`
-    : `<span>0 changes · <code>${escapeHtml(selected.sourceSha256.slice(0, 12))}</code></span>`;
-
   return gameShell(game, selected, `<header class="game-header"><div class="game-identity">${gameArtwork(game, "game-page-icon")}<div><p class="eyebrow">v${escapeHtml(selected.version)} · Built ${dateTime(selected.builtAt)}</p><h1>${escapeHtml(game.name)}</h1><div class="tag-list">${tags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join("")}</div></div></div><div class="header-actions">${download}${playPublish}${remove}${issue}</div></header>
-    <section class="player-card card"><div class="player-toolbar"><span>Browser build · v${escapeHtml(selected.version)}${selected.sourceLabel ? ` · ${escapeHtml(selected.sourceLabel)}` : ""}</span><div class="player-actions">${separateWindow}<button class="icon-button" id="reload-player" type="button" aria-label="Reload game" ${selected.web ? "" : "disabled"}>${icon("reload")}</button><button class="icon-button" id="expand-player" type="button" aria-label="Enter fullscreen" ${selected.web ? "" : "disabled"}>${icon("expand")}</button></div></div><div class="player-frame">${player}</div></section>
-    <details class="card changes-card"><summary><span><span class="eyebrow">Published build metadata</span><strong>Changes in v${escapeHtml(selected.version)}</strong></span><span class="changes-meta">${changeSummary}</span></summary><div class="card-body">${renderChanges(changes, selected)}</div></details>`);
+    <section class="player-card card"><div class="player-toolbar"><span>Browser build · v${escapeHtml(selected.version)}</span><div class="player-actions">${separateWindow}<button class="icon-button" id="reload-player" type="button" aria-label="Reload game" ${selected.web ? "" : "disabled"}>${icon("reload")}</button><button class="icon-button" id="expand-player" type="button" aria-label="Enter fullscreen" ${selected.web ? "" : "disabled"}>${icon("expand")}</button></div></div><div class="player-frame">${player}</div></section>`);
 }
 
 export function renderNotFound(_catalogue: Catalogue): string {

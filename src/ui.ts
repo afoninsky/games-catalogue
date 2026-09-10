@@ -57,6 +57,42 @@ function buildTimestamp(version?: CatalogueVersion): number {
   return Number.isNaN(timestamp) ? 0 : timestamp;
 }
 
+type HomeEvent = {
+  game: CatalogueGame;
+  version: CatalogueVersion;
+  kind: "catalogue" | "play";
+  at: string;
+};
+
+function cataloguePublishedAt(version: CatalogueVersion): string {
+  const uploads = [version.web?.uploadedAt, version.apk?.uploadedAt, version.playArtifact?.uploadedAt]
+    .filter((value): value is string => typeof value === "string" && Number.isFinite(Date.parse(value)));
+  return uploads.sort((left, right) => Date.parse(left) - Date.parse(right))[0] ?? version.builtAt;
+}
+
+function latestEvents(catalogue: Catalogue, limit = 8): HomeEvent[] {
+  return catalogue.games.flatMap((game) => game.versions.flatMap((version): HomeEvent[] => {
+    const events: HomeEvent[] = [{ game, version, kind: "catalogue", at: cataloguePublishedAt(version) }];
+    if (version.playPublication?.status === "succeeded" && version.playPublication.completedAt) {
+      events.push({ game, version, kind: "play", at: version.playPublication.completedAt });
+    }
+    return events;
+  })).sort((left, right) => Date.parse(right.at) - Date.parse(left.at)).slice(0, limit);
+}
+
+function homeActivity(catalogue: Catalogue): string {
+  const events = latestEvents(catalogue);
+  if (events.length === 0) return '<p class="home-activity-empty">Actions appear after the first release.</p>';
+  return events.map(({ game, version, kind, at }) => {
+    const label = kind === "play" ? "Published to Google Play" : "Release published to catalogue";
+    return `<a class="home-event home-event-${kind}" href="/games/${encodeURIComponent(game.slug)}/builds/${version.id}">
+        <span class="home-event-top"><strong>${escapeHtml(game.name)}</strong><span>v${escapeHtml(version.version)}</span></span>
+        <span class="home-event-action"><span class="home-event-dot" aria-hidden="true"></span>${label}</span>
+        <span class="home-event-time">${dateTime(at)}</span>
+      </a>`;
+  }).join("");
+}
+
 function gameAccent(slug: string): string {
   const accents = ["coral", "violet", "aqua", "citrus", "rose"];
   const hash = [...slug].reduce((value, character) => (value * 31 + character.charCodeAt(0)) >>> 0, 0);
@@ -109,6 +145,7 @@ function gameShell(game: CatalogueGame, selected: CatalogueVersion, content: str
 
 export function renderHome(catalogue: Catalogue): string {
   const totalBuilds = catalogue.games.reduce((count, game) => count + game.versions.length, 0);
+  const activity = homeActivity(catalogue);
   const games = catalogue.games
     .map((game) => ({ game, latest: newestBuild(game) }))
     .sort((left, right) => buildTimestamp(right.latest) - buildTimestamp(left.latest))
@@ -137,7 +174,10 @@ export function renderHome(catalogue: Catalogue): string {
     <aside class="home-sidebar">
       ${brand()}
       <div class="home-sidebar-heading"><p class="eyebrow">Catalogue</p><strong>Games</strong><span>${gameLabel}<br>${buildLabel}</span></div>
-      <div class="home-rail-art" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+      <section class="home-activity" aria-labelledby="latest-actions-title">
+        <h2 id="latest-actions-title">Latest actions</h2>
+        <nav aria-label="Latest catalogue actions">${activity}</nav>
+      </section>
       <div class="sidebar-foot"><span class="status-dot"></span>Persistent catalogue storage</div>
     </aside>
     <main class="home-workspace">

@@ -39,7 +39,56 @@ describe("catalogue home", () => {
 
     expect(page.indexOf("Newer Game")).toBeLessThan(page.indexOf("Older Game"));
     expect(page).toContain("v1.0.0");
-    expect(page).not.toContain("v2.0.0");
+    expect(page).not.toContain('version-stamp">v2.0.0');
+  });
+
+  test("shows latest catalogue and successful Google Play actions linked to their releases", () => {
+    const released = build("a", "2026-09-08T12:00:00Z", "1.2.3");
+    released.web = {
+      sha256: "b".repeat(64),
+      size: 123,
+      archivePath: "archive",
+      contentPath: "content",
+      uploadedAt: "2026-09-09T12:00:00Z",
+    };
+    released.playPublication = {
+      schemaVersion: 1,
+      id: "publication-id",
+      status: "succeeded",
+      attempts: 1,
+      requestedAt: "2026-09-09T13:00:00Z",
+      completedAt: "2026-09-10T12:00:00Z",
+      sourceSha256: released.sourceSha256,
+      artifactSha256: "c".repeat(64),
+      packageName: "example.game",
+      versionName: released.version,
+      versionCode: released.versionCode,
+      track: "alpha",
+      releaseStatus: "completed",
+      events: [],
+    };
+    const failed = build("d", "2026-09-10T13:00:00Z", "2.0.0");
+    failed.playPublication = {
+      ...released.playPublication,
+      id: "failed-publication-id",
+      status: "failed",
+      sourceSha256: failed.sourceSha256,
+      versionName: failed.version,
+      versionCode: failed.versionCode,
+      completedAt: "2026-09-10T14:00:00Z",
+    };
+    const catalogue: Catalogue = {
+      games: [{ slug: "example", name: "Example", status: "prototype", versions: [released, failed] }],
+    };
+
+    const page = renderHome(catalogue);
+
+    expect(page).toContain("Latest actions");
+    expect(page).toContain("Release published to catalogue");
+    expect(page).toContain("Published to Google Play");
+    expect(page.match(/Published to Google Play/g)).toHaveLength(1);
+    expect(page).toContain('href="/games/example/builds/a"');
+    expect(page.indexOf("home-event-play")).toBeLessThan(page.lastIndexOf('href="/games/example/builds/a"'));
   });
 
   test("does not render deprecated commit metadata on game pages", () => {

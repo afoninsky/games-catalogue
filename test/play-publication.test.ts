@@ -32,6 +32,9 @@ describe("Google Play publication", () => {
     });
     await client.publish(await loadGamesFactoryRelease(fixture.release));
 
+    expect((await client.show("test-game", fixture.sourceSha256)).playPublicationAction)
+      .toEqual({ enabled: true, label: "Publish to Google Play", reason: null });
+
     const readyPage = await (await app(new Request(`http://localhost/games/test-game/builds/${fixture.sourceSha256}`))).text();
     expect(readyPage).toContain("data-publish-play");
     expect(readyPage).toContain("Google Play AAB");
@@ -67,6 +70,8 @@ describe("Google Play publication", () => {
       body: JSON.stringify({ observedVersionCodes: ["7"] }),
     }));
     expect(await succeeded.json()).toMatchObject({ status: "succeeded", observedVersionCodes: ["7"] });
+    expect((await client.show("test-game", fixture.sourceSha256)).playPublicationAction)
+      .toMatchObject({ enabled: false, label: "Published to Google Play" });
     const publishedPage = await (await app(new Request(`http://localhost/games/test-game/builds/${fixture.sourceSha256}`))).text();
     expect(publishedPage).not.toContain("data-publish-play");
     expect(publishedPage).toContain("Published to Google Play");

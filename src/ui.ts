@@ -1,4 +1,4 @@
-import type { Catalogue, CatalogueGame, CatalogueVersion } from "./model.ts";
+import { playPublicationAction, type Catalogue, type CatalogueGame, type CatalogueVersion } from "./model.ts";
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>'"]/g, (character) => ({
@@ -162,19 +162,12 @@ export function renderGame(
   const issue = game.issueUrl
     ? `<a class="btn btn-outline-secondary" href="${escapeHtml(game.issueUrl)}" target="_blank" rel="noopener noreferrer">${icon("bug")} Report a bug</a>`
     : "";
-  const publication = selected.playPublication;
+  const action = playPublicationAction(selected, Boolean(options.playPublishingConfigured));
   let playPublish: string;
-  if (!options.playPublishingConfigured) {
-    playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="Google Play publishing is not configured">${icon("store")} Publish to Google Play</button>`;
-  } else if (!selected.playEligible) {
-    playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="${escapeHtml(selected.playEligibilityReason ?? "A qualified signed Android App Bundle is required")}">${icon("store")} Publish to Google Play</button>`;
-  } else if (publication?.status === "succeeded") {
-    playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="Version code ${selected.versionCode} is available on the alpha closed track">${icon("store")} Published to Google Play</button>`;
-  } else if (publication?.status === "queued" || publication?.status === "running") {
-    playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="The exact AAB is being published">${icon("store")} Publishing to Google Play…</button>`;
+  if (!action.enabled) {
+    playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="${escapeHtml(action.reason ?? "Publication is unavailable")}">${icon("store")} ${escapeHtml(action.label)}${action.label === "Publishing to Google Play" ? "…" : ""}</button>`;
   } else {
-    const label = publication?.status === "failed" ? "Retry Google Play publication" : "Publish to Google Play";
-    playPublish = `<button class="btn btn-outline-secondary" type="button" data-publish-play data-publish-url="/api/v1/games/${encodeURIComponent(game.slug)}/builds/${selected.id}/play-publications">${icon("store")} ${label}</button>`;
+    playPublish = `<button class="btn btn-outline-secondary" type="button" data-publish-play data-publish-url="/api/v1/games/${encodeURIComponent(game.slug)}/builds/${selected.id}/play-publications">${icon("store")} ${escapeHtml(action.label)}</button>`;
   }
   const remove = selected.playArtifact
     ? `<button class="btn btn-outline-danger" type="button" disabled title="Finalized Google Play candidates are immutable">${icon("trash")} Remove artifact</button>`

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { defaultVersion, findGame, findVersion } from "./catalogue.ts";
 import { CatalogueError, createCatalogueStore, type CatalogueStore, type UploadedFile } from "./catalogue-store.ts";
 import { isSha256, isSlug } from "./paths.ts";
+import { playPublicationAction } from "./model.ts";
 import { renderGame, renderHome, renderNotFound } from "./ui.ts";
 
 export interface AppOptions {
@@ -256,7 +257,12 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
     if (request.method === "GET" && segments.length === 6) {
       const game = findGame(await store.catalogue(), slug);
       const build = game && findVersion(game, sourceSha256);
-      return build ? Response.json(build, { headers: { "cache-control": "no-store" } }) : Response.json({ error: "not found" }, { status: 404 });
+      return build
+        ? Response.json({
+          ...build,
+          playPublicationAction: playPublicationAction(build, Boolean(options.playPublisher)),
+        }, { headers: { "cache-control": "no-store" } })
+        : Response.json({ error: "not found" }, { status: 404 });
     }
     if (request.method === "POST" && segments.length === 7 && segments[6] === "play-publications") {
       requireSameOrigin(request);

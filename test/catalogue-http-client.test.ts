@@ -27,6 +27,8 @@ describe("catalogue HTTP client", () => {
     expect(result.url).toBe(`http://localhost/games/test-game/builds/${fixture.sourceSha256}`);
     expect((await client.show("test-game", fixture.sourceSha256)).apk?.sha256).toBe(release.apk?.sha256);
     expect((await client.show("test-game", fixture.sourceSha256)).playArtifact?.sha256).toBe(release.aab?.sha256);
+    expect((await client.show("test-game", fixture.sourceSha256)).playPublicationAction)
+      .toMatchObject({ enabled: false, reason: "Google Play publishing is not configured" });
     await expect(client.remove("test-game", fixture.sourceSha256)).rejects.toThrow("cannot be removed");
     await expect(client.publish({ ...release, sourceSha256: "b".repeat(64) })).rejects.toThrow("finalized as a Google Play candidate");
     expect((await store.catalogue()).games[0]?.versions).toHaveLength(1);
@@ -34,5 +36,26 @@ describe("catalogue HTTP client", () => {
 
   test("requires HTTPS away from localhost", () => {
     expect(() => createCatalogueClient({ baseUrl: "http://catalogue.example" })).toThrow("must use HTTPS");
+  });
+
+  test("reads the enabled action from an older server's rendered catalogue page", async () => {
+    const source = "a".repeat(64);
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const path = new URL(input instanceof Request ? input.url : input).pathname;
+      if (path.startsWith("/api/")) {
+        return Response.json({
+          id: source,
+          sourceSha256: source,
+          version: "1.2.3",
+          versionCode: 7,
+          builtAt: "2026-09-10T12:00:00Z",
+          playEligible: true,
+        });
+      }
+      return new Response('<button data-publish-play>Publish to Google Play</button>');
+    }) as typeof fetch;
+    const client = createCatalogueClient({ baseUrl: "http://localhost", fetch: fetchImpl });
+    expect((await client.show("test-game", source)).playPublicationAction)
+      .toEqual({ enabled: true, label: "Publish to Google Play", reason: null });
   });
 });

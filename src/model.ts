@@ -131,6 +131,44 @@ export interface CatalogueVersion {
   playEligibilityReason?: string;
 }
 
+export interface PlayPublicationAction {
+  enabled: boolean;
+  label: "Publish to Google Play" | "Retry Google Play publication" | "Publishing to Google Play" | "Published to Google Play";
+  reason: string | null;
+}
+
+export type CatalogueVersionReadback = CatalogueVersion & {
+  playPublicationAction: PlayPublicationAction;
+};
+
+export function playPublicationAction(
+  version: CatalogueVersion,
+  configured: boolean,
+): PlayPublicationAction {
+  if (!configured) {
+    return { enabled: false, label: "Publish to Google Play", reason: "Google Play publishing is not configured" };
+  }
+  if (!version.playEligible) {
+    return {
+      enabled: false,
+      label: "Publish to Google Play",
+      reason: version.playEligibilityReason ?? "A qualified signed Android App Bundle is required",
+    };
+  }
+  const status = version.playPublication?.status;
+  if (status === "succeeded") {
+    return { enabled: false, label: "Published to Google Play", reason: `Version code ${version.versionCode} is available on the alpha closed track` };
+  }
+  if (status === "queued" || status === "running") {
+    return { enabled: false, label: "Publishing to Google Play", reason: "The exact AAB is being published" };
+  }
+  return {
+    enabled: true,
+    label: status === "failed" ? "Retry Google Play publication" : "Publish to Google Play",
+    reason: null,
+  };
+}
+
 export interface CatalogueGame {
   slug: string;
   name: string;

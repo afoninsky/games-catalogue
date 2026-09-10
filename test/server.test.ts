@@ -69,6 +69,10 @@ describe("HTTP catalogue", () => {
   test("exposes JSON reads and protects mutations with the write token", async () => {
     const listing = await fetchApp(new Request("http://test/api/v1/games"));
     expect((await listing.json() as { games: unknown[] }).games).toHaveLength(1);
+    const build = await fetchApp(new Request(`http://test/api/v1/games/test-game/builds/${source}`));
+    expect(await build.json()).toMatchObject({
+      playPublicationAction: { enabled: false, reason: "A qualified signed Android App Bundle is required" },
+    });
     const denied = await fetchApp(new Request(`http://test/api/v1/games/test-game/builds/${source}`, { method: "DELETE" }));
     expect(denied.status).toBe(401);
   });

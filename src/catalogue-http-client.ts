@@ -1,4 +1,4 @@
-import type { Catalogue, CatalogueGame, CatalogueVersion } from "./model.ts";
+import type { Catalogue, CatalogueGame, CatalogueVersionReadback } from "./model.ts";
 import type { PreparedArtifact, PreparedRelease } from "./games-factory-release.ts";
 
 export class CatalogueClientError extends Error {
@@ -95,8 +95,30 @@ export function createCatalogueClient(options: CatalogueClientOptions) {
       return await (await request(`api/v1/games/${encodeURIComponent(game)}/builds`)).json();
     },
 
-    async show(game: string, sourceSha256: string): Promise<CatalogueVersion> {
-      return await (await request(`api/v1/games/${encodeURIComponent(game)}/builds/${sourceSha256}`)).json();
+    async show(game: string, sourceSha256: string): Promise<CatalogueVersionReadback> {
+      const release = await (await request(`api/v1/games/${encodeURIComponent(game)}/builds/${sourceSha256}`)).json() as
+        Partial<CatalogueVersionReadback>;
+      if (release.playPublicationAction) return release as CatalogueVersionReadback;
+
+      // Backward-compatible readback while an older catalogue server is still
+      // rolling: the server-rendered action is authoritative because it already
+      // includes both candidate eligibility and publication-worker config.
+      const page = await (await request(`games/${encodeURIComponent(game)}/builds/${sourceSha256}`)).text();
+      const enabled = page.includes("data-publish-play");
+      return {
+        ...release,
+        playPublicationAction: {
+          enabled,
+          label: enabled && page.includes("Retry Google Play publication")
+            ? "Retry Google Play publication"
+            : enabled
+              ? "Publish to Google Play"
+              : page.includes("Published to Google Play")
+                ? "Published to Google Play"
+                : "Publishing to Google Play",
+          reason: enabled ? null : "Catalogue publication action is disabled",
+        },
+      } as CatalogueVersionReadback;
     },
 
     async publish(release: PreparedRelease): Promise<PublishResult> {

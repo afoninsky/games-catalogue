@@ -53,3 +53,28 @@ document.querySelector<HTMLButtonElement>("[data-remove-build]")?.addEventListen
     button.disabled = false;
   }
 });
+
+document.querySelector<HTMLButtonElement>("[data-publish-play]")?.addEventListener("click", async (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  const url = button.dataset.publishUrl;
+  if (!url) return;
+  const original = button.innerHTML;
+  button.disabled = true;
+  button.textContent = "Publishing to Google Play…";
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    if (!response.ok) {
+      const value = await response.json().catch(() => ({ error: "Publication failed" })) as { error?: string };
+      throw new Error(value.error ?? "Publication failed");
+    }
+    window.setTimeout(() => window.location.reload(), 1000);
+  } catch (error) {
+    window.alert(error instanceof Error ? error.message : "Publication failed");
+    button.innerHTML = original;
+    button.disabled = false;
+  }
+});

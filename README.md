@@ -2,7 +2,7 @@
 
 The catalogue is a persistent artifact registry and browser test bench for Games
 Factory builds. Games Factory pushes release declarations, Flutter web archives,
-and qualified debug APKs through the HTTP interface. The catalogue validates
+qualified debug APKs, and qualified signed Android App Bundles through the HTTP interface. The catalogue validates
 and stores those inputs on its mounted data volume; it does not mount, inspect,
 or periodically scan the Games Factory repository or its worktrees.
 
@@ -11,8 +11,12 @@ Only the current Games Factory contracts are supported:
 - `web-release.tar.gz`, rooted at `web/` and containing `version.json` plus the
   required Flutter runtime files.
 - `app-debug.apk` with its adjacent Games Factory host-qualification receipt.
+- `app-release.aab` with its inspected release-build receipt and the exact
+  schema-v2 Games Factory release state authorizing `alpha` closed testing.
 
 There is deliberately no generic package format or iOS artifact support yet.
+Games Factory stops after upload: Catalogue owns release identity and
+publication state, while n8n performs the fixed Google Play API transaction.
 
 ## Storage
 
@@ -26,7 +30,10 @@ data/
 │   ├── release.json
 │   ├── web.json
 │   ├── android-debug-receipt.json
-│   └── android-debug.json
+│   ├── android-debug.json
+│   ├── android-play-receipt.json
+│   ├── android-play.json
+│   └── play-publication.json
 ├── blobs/artifacts/sha256/<prefix>/<artifact-sha256>
 ├── blobs/web/<artifact-sha256>/web/...
 ├── staging/
@@ -79,7 +86,8 @@ game-catalogue publish \
 
 The client derives the game and source identity from the directory, reads the
 Games Factory game manifest, validates all available web and qualified Android
-artifacts, computes checksums, and performs the ordered idempotent uploads. It
+artifacts (including an eligible signed AAB when present), computes checksums,
+and performs the ordered idempotent uploads. It
 also supports `doctor`, `list`, `show`, and `remove`; every command has embedded
 instructions through `game-catalogue help <command>`.
 
@@ -214,6 +222,25 @@ an occupied build slot returns `409`.
 Web and APK uploads are independent. A build appears after its first valid
 artifact, and the second platform may be attached later.
 
+### 4. Upload the qualified signed AAB
+
+The repository client detects
+`android-bundle/app-release.aab`, its adjacent inspected-build receipt, and
+`games/{game}/docs/releases/{version}/release-state.json`. It refuses the AAB
+unless all three bind the same source, package, version, contract, runtime
+qualification, candidate review, and active Play bootstrap. The server stores
+the original evidence envelope before accepting the checksum-addressed bytes:
+
+```text
+PUT /api/v1/games/{slug}/builds/{sourceSha256}/android-play/receipt
+PUT /api/v1/games/{slug}/builds/{sourceSha256}/android-play/content
+```
+
+The resolved publication target is always `alpha` with release status
+`completed`; neither value comes from the browser or n8n webhook. A finalized
+Play candidate is immutable and cannot be removed through the ordinary build
+deletion route.
+
 ## Read and remove builds
 
 Use the client for normal reads and removal:
@@ -249,14 +276,37 @@ Removal deletes the whole selected build—web, APK, receipt, and metadata—and
 then deletes each underlying blob if it is not shared by another build. This is
 not recoverable except from a volume backup.
 
-The gray **Publish to Google Play** button is intentionally disabled. Google
-Play delivery will later use a qualified signed Android App Bundle, not the
-downloadable debug APK.
+**Publish to Google Play** is enabled only for the newest exact qualified AAB
+and only when the n8n dispatcher is configured. A click creates or reuses one
+durable Catalogue publication job and sends only its opaque ID to n8n; it never
+calls Games Factory. Queued/running jobs disable the button, failed jobs can be
+retried, and verified alpha readback changes the label to **Published to Google
+Play**. Same-origin JSON requests are required so another website cannot submit
+the action from a browser.
+
+The n8n worker uses these service-authenticated endpoints:
+
+```text
+POST /api/v1/internal/play-publications/{publicationId}/claim
+GET  /api/v1/internal/play-publications/{publicationId}/content
+POST /api/v1/internal/play-publications/{publicationId}/succeeded
+POST /api/v1/internal/play-publications/{publicationId}/failed
+```
+
+The workflow is `Publish catalogue release to Google Play` in n8n. Configure
+its webhook header credential, a templated Catalogue bearer credential, and a
+Google Service Account API credential with HTTP Request enabled and only the
+`https://www.googleapis.com/auth/androidpublisher` scope. The service account
+must be restricted in Play Console to app visibility and testing-track release
+permission; it must not receive production-release permission.
 
 ## Docker Compose
 
 ```sh
 export CATALOGUE_WRITE_TOKEN='replace-with-a-long-random-token'
+export CATALOGUE_AUTOMATION_TOKEN='replace-with-a-separate-long-random-token'
+export CATALOGUE_N8N_WEBHOOK_TOKEN='replace-with-a-third-long-random-token'
+export CATALOGUE_N8N_PUBLISH_URL='https://hooks.example/webhook/catalogue-google-play-publish'
 docker compose up -d --build
 ```
 

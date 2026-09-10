@@ -8,7 +8,7 @@ const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))));
 
 describe("Games Factory release reader", () => {
-  test("prepares a complete web and qualified APK release from one directory", async () => {
+  test("prepares web, qualified APK, and exact signed Play candidate from one directory", async () => {
     const fixture = await createReleaseFixture();
     roots.push(fixture.root);
     const release = await loadGamesFactoryRelease(fixture.release);
@@ -21,6 +21,8 @@ describe("Games Factory release reader", () => {
     expect(release.declaration.game).toEqual({ name: "Test Game", status: "prototype", packageName: "example.test.game" });
     expect(release.web?.sha256).toHaveLength(64);
     expect(release.apk?.receipt.artifactSha256).toBe(release.apk?.sha256);
+    expect(release.aab?.receipt.buildReceipt.artifactSha256).toBe(release.aab?.sha256);
+    expect(release.aab?.receipt.qualification.state).toBe("CANDIDATE_QUALIFIED");
   });
 
   test("rejects a receipt bound to another source before publishing", async () => {
@@ -31,5 +33,15 @@ describe("Games Factory release reader", () => {
     await writeFile(receipt, JSON.stringify({ ...value, sourceSha256: "b".repeat(64) }));
 
     await expect(loadGamesFactoryRelease(fixture.release)).rejects.toThrow("does not match the release directory identity");
+  });
+
+  test("rejects an AAB whose release state does not authorize closed testing", async () => {
+    const fixture = await createReleaseFixture();
+    roots.push(fixture.root);
+    const state = join(fixture.root, "games", "test-game", "docs", "releases", "1.2.3", "release-state.json");
+    const value = await Bun.file(state).json();
+    await writeFile(state, JSON.stringify({ ...value, state: "MVP_FROZEN" }));
+
+    await expect(loadGamesFactoryRelease(fixture.release)).rejects.toThrow("does not authorize this exact AAB");
   });
 });

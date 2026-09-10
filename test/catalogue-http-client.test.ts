@@ -12,7 +12,7 @@ const roots: string[] = [];
 afterEach(async () => Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))));
 
 describe("catalogue HTTP client", () => {
-  test("publishes and removes a prepared release through the public client interface", async () => {
+  test("publishes a prepared release and protects its finalized Play candidate", async () => {
     const fixture = await createReleaseFixture();
     const data = await mkdtemp(join(tmpdir(), "catalogue-client-data-"));
     roots.push(fixture.root, data);
@@ -23,11 +23,13 @@ describe("catalogue HTTP client", () => {
     const release = await loadGamesFactoryRelease(fixture.release);
 
     const result = await client.publish(release);
-    expect(result.platforms).toEqual(["web", "apk"]);
+    expect(result.platforms).toEqual(["web", "apk", "play"]);
     expect(result.url).toBe(`http://localhost/games/test-game/builds/${fixture.sourceSha256}`);
     expect((await client.show("test-game", fixture.sourceSha256)).apk?.sha256).toBe(release.apk?.sha256);
-    await client.remove("test-game", fixture.sourceSha256);
-    expect((await store.catalogue()).games[0]?.versions).toHaveLength(0);
+    expect((await client.show("test-game", fixture.sourceSha256)).playArtifact?.sha256).toBe(release.aab?.sha256);
+    await expect(client.remove("test-game", fixture.sourceSha256)).rejects.toThrow("cannot be removed");
+    await expect(client.publish({ ...release, sourceSha256: "b".repeat(64) })).rejects.toThrow("finalized as a Google Play candidate");
+    expect((await store.catalogue()).games[0]?.versions).toHaveLength(1);
   });
 
   test("requires HTTPS away from localhost", () => {

@@ -9,6 +9,7 @@ function build(id: string, builtAt: string, version: string): CatalogueVersion {
     version,
     versionCode: Number(version.replaceAll(".", "")),
     builtAt,
+    playEligible: false,
   };
 }
 

@@ -149,7 +149,12 @@ export function renderHome(catalogue: Catalogue): string {
   </div>`, "Games catalogue", "home-document");
 }
 
-export function renderGame(_catalogue: Catalogue, game: CatalogueGame, selected: CatalogueVersion): string {
+export function renderGame(
+  _catalogue: Catalogue,
+  game: CatalogueGame,
+  selected: CatalogueVersion,
+  options: { playPublishingConfigured?: boolean } = {},
+): string {
   const availablePlatforms = platforms(selected);
   const download = selected.apk
     ? `<a class="btn btn-primary" href="/downloads/${encodeURIComponent(game.slug)}/${selected.id}/apk">${icon("download")} Download APK</a>`
@@ -157,9 +162,24 @@ export function renderGame(_catalogue: Catalogue, game: CatalogueGame, selected:
   const issue = game.issueUrl
     ? `<a class="btn btn-outline-secondary" href="${escapeHtml(game.issueUrl)}" target="_blank" rel="noopener noreferrer">${icon("bug")} Report a bug</a>`
     : "";
-  const playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="Google Play publishing will require a qualified signed Android App Bundle">${icon("store")} Publish to Google Play</button>`;
-  const remove = `<button class="btn btn-outline-danger" type="button" data-remove-build data-delete-url="/api/v1/games/${encodeURIComponent(game.slug)}/builds/${selected.id}">${icon("trash")} Remove artifact</button>`;
-  const tags = [game.status, "Games Factory", ...availablePlatforms.map((platform) => platform === "web" ? "Web build" : "Android APK"), `Build ${selected.versionCode}`];
+  const publication = selected.playPublication;
+  let playPublish: string;
+  if (!options.playPublishingConfigured) {
+    playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="Google Play publishing is not configured">${icon("store")} Publish to Google Play</button>`;
+  } else if (!selected.playEligible) {
+    playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="${escapeHtml(selected.playEligibilityReason ?? "A qualified signed Android App Bundle is required")}">${icon("store")} Publish to Google Play</button>`;
+  } else if (publication?.status === "succeeded") {
+    playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="Version code ${selected.versionCode} is available on the alpha closed track">${icon("store")} Published to Google Play</button>`;
+  } else if (publication?.status === "queued" || publication?.status === "running") {
+    playPublish = `<button class="btn btn-outline-secondary" type="button" disabled title="The exact AAB is being published">${icon("store")} Publishing to Google Play…</button>`;
+  } else {
+    const label = publication?.status === "failed" ? "Retry Google Play publication" : "Publish to Google Play";
+    playPublish = `<button class="btn btn-outline-secondary" type="button" data-publish-play data-publish-url="/api/v1/games/${encodeURIComponent(game.slug)}/builds/${selected.id}/play-publications">${icon("store")} ${label}</button>`;
+  }
+  const remove = selected.playArtifact
+    ? `<button class="btn btn-outline-danger" type="button" disabled title="Finalized Google Play candidates are immutable">${icon("trash")} Remove artifact</button>`
+    : `<button class="btn btn-outline-danger" type="button" data-remove-build data-delete-url="/api/v1/games/${encodeURIComponent(game.slug)}/builds/${selected.id}">${icon("trash")} Remove artifact</button>`;
+  const tags = [game.status, "Games Factory", ...availablePlatforms.map((platform) => platform === "web" ? "Web build" : "Android APK"), ...(selected.playArtifact ? ["Google Play AAB"] : []), `Build ${selected.versionCode}`];
   const separateWindow = selected.web
     ? `<a class="new-window-link" href="/play/${encodeURIComponent(game.slug)}/${selected.id}/" target="_blank" rel="noopener noreferrer" title="Open game in a separate window">${icon("external")} Open in new window</a>`
     : "";

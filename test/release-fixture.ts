@@ -10,6 +10,8 @@ export async function createReleaseFixture(): Promise<{ root: string; release: s
   await mkdir(join(root, "games", "test-game"), { recursive: true });
   await mkdir(join(release, "web"), { recursive: true });
   await mkdir(join(release, "android"), { recursive: true });
+  await mkdir(join(release, "android-bundle"), { recursive: true });
+  await mkdir(join(root, "games", "test-game", "docs", "releases", "1.2.3"), { recursive: true });
   await writeFile(join(root, "games", "test-game", "game.yaml"), [
     "id: test-game",
     "status: prototype",
@@ -45,6 +47,60 @@ export async function createReleaseFixture(): Promise<{ root: string; release: s
     versionName: "1.2.3",
     versionCode: 7,
     qualifiedAt: "2030-01-02T03:04:05Z",
+  }, null, 2));
+
+  const aab = join(release, "android-bundle", "app-release.aab");
+  await writeFile(aab, "signed release bundle fixture");
+  const aabSha256 = await sha256File(aab);
+  const contractSha256 = "b".repeat(64);
+  await writeFile(`${aab}.sha256`, `${aabSha256}\n`);
+  await writeFile(`${aab}.receipt.json`, JSON.stringify({
+    schemaVersion: 1,
+    kind: "games-factory-inspected-android-release-build",
+    game: "test-game",
+    sourceSha256,
+    artifact: aab,
+    artifactSha256: aabSha256,
+    contractSha256,
+    package: "example.test.game",
+    versionName: "1.2.3",
+    versionCode: 7,
+    uploadCertificateSha256: Array(32).fill("AA").join(":"),
+    targetSdk: 36,
+    pageAlignment: "PAGE_ALIGNMENT_16K",
+    elfLoadAlignment16K: true,
+    debuggable: false,
+    builtAt: "2030-01-02T03:04:05Z",
+  }, null, 2));
+  await writeFile(join(root, "games", "test-game", "docs", "releases", "1.2.3", "release-state.json"), JSON.stringify({
+    schemaVersion: 2,
+    game: "test-game",
+    versionName: "1.2.3",
+    versionCode: 7,
+    state: "CANDIDATE_QUALIFIED",
+    automationContract: {
+      active: true,
+      package: "example.test.game",
+      authorizedThrough: "CLOSED_TEST_STARTED",
+      allowedActions: ["start_closed_test"],
+      allowedTracks: ["alpha"],
+      testerGroup: "testers@example.test",
+    },
+    candidate: {
+      sourceSha256,
+      artifactSha256: aabSha256,
+      reproducible: true,
+      runtimeReceiptSha256: "c".repeat(64),
+      runtimeContractSha256: "d".repeat(64),
+    },
+    evidence: { candidateReview: { sha256: "e".repeat(64) } },
+    external: {
+      playBootstrap: {
+        status: "recorded",
+        contractSha256,
+        appSigningStatus: "active",
+      },
+    },
   }, null, 2));
   return { root, release, sourceSha256 };
 }

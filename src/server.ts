@@ -10,8 +10,15 @@ export interface AppOptions {
   dataRoot: string;
   store?: CatalogueStore;
   writeToken?: string;
+  automationToken?: string;
+  playPublisher?: PlayPublicationDispatcher;
   maxWebBytes?: number;
   maxApkBytes?: number;
+  maxAabBytes?: number;
+}
+
+export interface PlayPublicationDispatcher {
+  dispatch(publicationId: string): Promise<void>;
 }
 
 const htmlHeaders = {
@@ -63,6 +70,51 @@ function requireWriteAccess(request: Request, writeToken?: string): void {
   const authorization = request.headers.get("authorization") ?? "";
   const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
   if (!token || !tokenMatches(token, writeToken)) throw new RequestError(401, "unauthorized");
+}
+
+function requireAutomationAccess(request: Request, automationToken?: string): void {
+  if (!automationToken) throw new RequestError(503, "catalogue automation is disabled");
+  const authorization = request.headers.get("authorization") ?? "";
+  const token = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
+  if (!token || !tokenMatches(token, automationToken)) throw new RequestError(401, "unauthorized");
+}
+
+function requireSameOrigin(request: Request): void {
+  const url = new URL(request.url);
+  const origin = request.headers.get("origin");
+  const fetchSite = request.headers.get("sec-fetch-site");
+  const allowedOrigins = new Set([url.origin]);
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",", 1)[0]?.trim();
+  const forwardedHost = (request.headers.get("x-forwarded-host") ?? request.headers.get("host"))?.split(",", 1)[0]?.trim();
+  if ((forwardedProto === "https" || forwardedProto === "http") && forwardedHost && !/[\s/@]/.test(forwardedHost)) {
+    try { allowedOrigins.add(new URL(`${forwardedProto}://${forwardedHost}`).origin); } catch {}
+  }
+  if ((!origin && fetchSite !== "same-origin") || (origin && !allowedOrigins.has(origin)) || (fetchSite && fetchSite !== "same-origin")) {
+    throw new RequestError(403, "cross-origin publication requests are not allowed");
+  }
+  if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
+    throw new RequestError(415, "publication requests must use application/json");
+  }
+}
+
+function n8nPublisher(urlValue: string, token: string): PlayPublicationDispatcher {
+  const url = new URL(urlValue);
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+  if (url.protocol !== "https:" && !(local && url.protocol === "http:")) {
+    throw new Error("CATALOGUE_N8N_PUBLISH_URL must use HTTPS, except for localhost development");
+  }
+  return {
+    async dispatch(publicationId: string): Promise<void> {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ publicationId }),
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) throw new Error(`n8n rejected publication dispatch (${response.status})`);
+    },
+  };
 }
 
 async function jsonBody(request: Request): Promise<unknown> {
@@ -152,11 +204,44 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
   const catalogueCss = join(import.meta.dir, "catalogue.css");
   const maxWebBytes = options.maxWebBytes ?? 512 * 1024 * 1024;
   const maxApkBytes = options.maxApkBytes ?? 512 * 1024 * 1024;
+  const maxAabBytes = options.maxAabBytes ?? 512 * 1024 * 1024;
 
   const handleApi = async (request: Request, segments: string[]): Promise<Response | undefined> => {
     if (segments[0] !== "api" || segments[1] !== "v1") return undefined;
     if (request.method === "GET" && segments.length === 3 && segments[2] === "games") {
       return Response.json(await store.catalogue(), { headers: { "cache-control": "no-store" } });
+    }
+    if (segments[2] === "internal" && segments[3] === "play-publications") {
+      requireAutomationAccess(request, options.automationToken);
+      const publicationId = decode(segments[4] ?? "");
+      if (!publicationId) return Response.json({ error: "not found" }, { status: 404 });
+      if (request.method === "POST" && segments.length === 6 && segments[5] === "claim") {
+        const result = await store.claimPlayPublication(publicationId);
+        return Response.json(result, { headers: { "cache-control": "no-store" } });
+      }
+      if (request.method === "GET" && segments.length === 6 && segments[5] === "content") {
+        const result = await store.readPlayPublication(publicationId);
+        const path = await store.resolveStoredFile(result.artifact.path);
+        const file = Bun.file(path);
+        if (file.size !== result.artifact.size) return Response.json({ error: "artifact unavailable" }, { status: 404 });
+        return new Response(file, {
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-length": String(file.size),
+            "content-disposition": `attachment; filename="${result.artifact.filename}"`,
+            "x-checksum-sha256": result.artifact.sha256,
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+          },
+        });
+      }
+      if (request.method === "POST" && segments.length === 6 && segments[5] === "succeeded") {
+        return Response.json(await store.succeedPlayPublication(publicationId, await jsonBody(request)), { headers: { "cache-control": "no-store" } });
+      }
+      if (request.method === "POST" && segments.length === 6 && segments[5] === "failed") {
+        return Response.json(await store.failPlayPublication(publicationId, await jsonBody(request)), { headers: { "cache-control": "no-store" } });
+      }
+      return Response.json({ error: "method or route not found" }, { status: 404 });
     }
     if (segments[2] !== "games") return Response.json({ error: "not found" }, { status: 404 });
     const slug = decode(segments[3] ?? "");
@@ -172,6 +257,23 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
       const game = findGame(await store.catalogue(), slug);
       const build = game && findVersion(game, sourceSha256);
       return build ? Response.json(build, { headers: { "cache-control": "no-store" } }) : Response.json({ error: "not found" }, { status: 404 });
+    }
+    if (request.method === "POST" && segments.length === 7 && segments[6] === "play-publications") {
+      requireSameOrigin(request);
+      if (!options.playPublisher) throw new RequestError(503, "Google Play publishing is not configured");
+      await jsonBody(request);
+      const result = await store.requestPlayPublication(slug, sourceSha256);
+      if (result.publication.status === "queued") {
+        try {
+          await options.playPublisher.dispatch(result.publication.id);
+        } catch (error) {
+          await store.failPlayPublication(result.publication.id, {
+            error: error instanceof Error ? error.message : "could not dispatch publication",
+          });
+          throw new RequestError(502, "could not dispatch publication to n8n");
+        }
+      }
+      return Response.json(result.publication, { status: result.created ? 202 : 200, headers: { "cache-control": "no-store" } });
     }
     requireWriteAccess(request, options.writeToken);
     if (request.method === "PUT" && segments.length === 6) {
@@ -193,6 +295,17 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
       const upload = await receiveArtifact(request, options.dataRoot, maxApkBytes);
       try {
         return Response.json(await store.publishApk(slug, sourceSha256, upload), { status: 201 });
+      } finally {
+        await rm(upload.path, { force: true });
+      }
+    }
+    if (request.method === "PUT" && segments.length === 8 && segments[6] === "android-play" && segments[7] === "receipt") {
+      return Response.json(await store.publishPlayReceipt(slug, sourceSha256, await jsonBody(request)), { status: 201 });
+    }
+    if (request.method === "PUT" && segments.length === 8 && segments[6] === "android-play" && segments[7] === "content") {
+      const upload = await receiveArtifact(request, options.dataRoot, maxAabBytes);
+      try {
+        return Response.json(await store.publishPlayArtifact(slug, sourceSha256, upload), { status: 201 });
       } finally {
         await rm(upload.path, { force: true });
       }
@@ -240,7 +353,9 @@ export async function createApp(options: AppOptions): Promise<(request: Request)
       if (segments.length === 4 && segments[2] === "builds") {
         const sourceSha256 = decode(segments[3] ?? "");
         const selected = sourceSha256 && isSha256(sourceSha256) ? findVersion(game, sourceSha256) : undefined;
-        return selected ? html(renderGame(catalogue, game, selected)) : html(renderNotFound(catalogue), 404);
+        return selected
+          ? html(renderGame(catalogue, game, selected, { playPublishingConfigured: Boolean(options.playPublisher) }))
+          : html(renderNotFound(catalogue), 404);
       }
     }
 
@@ -322,17 +437,24 @@ if (import.meta.main) {
   const dataRoot = resolve(process.env.CATALOGUE_DATA_ROOT ?? join(import.meta.dir, "../data"));
   const maxWebBytes = Number(process.env.CATALOGUE_MAX_WEB_BYTES ?? 512 * 1024 * 1024);
   const maxApkBytes = Number(process.env.CATALOGUE_MAX_APK_BYTES ?? 512 * 1024 * 1024);
+  const maxAabBytes = Number(process.env.CATALOGUE_MAX_AAB_BYTES ?? 512 * 1024 * 1024);
+  const publisherUrl = process.env.CATALOGUE_N8N_PUBLISH_URL;
+  const publisherToken = process.env.CATALOGUE_N8N_WEBHOOK_TOKEN;
+  const automationToken = process.env.CATALOGUE_AUTOMATION_TOKEN;
   const fetch = await createApp({
     dataRoot,
     writeToken: process.env.CATALOGUE_WRITE_TOKEN,
+    automationToken,
+    playPublisher: publisherUrl && publisherToken && automationToken ? n8nPublisher(publisherUrl, publisherToken) : undefined,
     maxWebBytes,
     maxApkBytes,
+    maxAabBytes,
   });
   const port = Number(process.env.PORT ?? "8080");
   const hostname = process.env.HOST ?? "127.0.0.1";
   // Bun rejects bodies above 128 MiB before fetch runs unless this listener-level
   // limit is raised alongside Catalogue's streamed artifact limits.
-  const server = Bun.serve({ hostname, port, fetch, maxRequestBodySize: Math.max(maxWebBytes, maxApkBytes) });
+  const server = Bun.serve({ hostname, port, fetch, maxRequestBodySize: Math.max(maxWebBytes, maxApkBytes, maxAabBytes) });
   const shutdown = (): void => {
     server.stop(true);
     process.exit(0);
@@ -342,4 +464,7 @@ if (import.meta.main) {
   console.log(`Games catalogue: http://${hostname}:${port}`);
   console.log(`Catalogue data: ${dataRoot}`);
   console.log(process.env.CATALOGUE_WRITE_TOKEN ? "Catalogue writes: enabled" : "Catalogue writes: disabled (CATALOGUE_WRITE_TOKEN is unset)");
+  console.log(publisherUrl && publisherToken && automationToken
+    ? "Google Play publishing: configured"
+    : "Google Play publishing: disabled (n8n URL and credentials are required)");
 }

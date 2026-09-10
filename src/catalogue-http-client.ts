@@ -19,7 +19,7 @@ export interface PublishResult {
   game: string;
   sourceSha256: string;
   version: string;
-  platforms: Array<"web" | "apk">;
+  platforms: Array<"web" | "apk" | "play">;
   url: string;
 }
 
@@ -115,9 +115,18 @@ export function createCatalogueClient(options: CatalogueClientOptions) {
         }, true);
         await upload(`${buildPath}/android-debug/content`, release.apk, "application/vnd.android.package-archive");
       }
-      const platforms: Array<"web" | "apk"> = [];
+      if (release.aab) {
+        await request(`${buildPath}/android-play/receipt`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(release.aab.receipt),
+        }, true);
+        await upload(`${buildPath}/android-play/content`, release.aab, "application/octet-stream");
+      }
+      const platforms: Array<"web" | "apk" | "play"> = [];
       if (release.web) platforms.push("web");
       if (release.apk) platforms.push("apk");
+      if (release.aab) platforms.push("play");
       return {
         game: release.game,
         sourceSha256: release.sourceSha256,

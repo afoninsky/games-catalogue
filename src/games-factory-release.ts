@@ -1,7 +1,13 @@
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { createHash } from "node:crypto";
 import { sha256File } from "./integrity.ts";
-import type { BuildDeclaration, GamesFactoryApkReceipt } from "./model.ts";
+import type {
+  BuildDeclaration,
+  GamesFactoryAabReceipt,
+  GamesFactoryApkReceipt,
+  GamesFactoryPlayCandidateReceipt,
+} from "./model.ts";
 import { isSha256, isSlug } from "./paths.ts";
 import { readWebVersion, validateWebArchive } from "./web-artifact.ts";
 
@@ -22,6 +28,7 @@ export interface PreparedRelease {
   declaration: BuildDeclaration;
   web?: PreparedArtifact;
   apk?: PreparedArtifact & { receipt: GamesFactoryApkReceipt };
+  aab?: PreparedArtifact & { receipt: GamesFactoryPlayCandidateReceipt };
 }
 
 export class ReleaseValidationError extends Error {
@@ -79,6 +86,82 @@ function apkReceipt(value: unknown): GamesFactoryApkReceipt {
   return receipt as unknown as GamesFactoryApkReceipt;
 }
 
+function object(value: unknown, message: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) invalid(message);
+  return value as Record<string, unknown>;
+}
+
+function aabReceipt(value: unknown): GamesFactoryAabReceipt {
+  const receipt = object(value, "AAB build receipt is not an object");
+  if (receipt.schemaVersion !== 1 || receipt.kind !== "games-factory-inspected-android-release-build") {
+    invalid("AAB build receipt has an unsupported contract");
+  }
+  for (const key of [
+    "game", "sourceSha256", "artifact", "artifactSha256", "contractSha256", "package",
+    "versionName", "uploadCertificateSha256", "builtAt",
+  ] as const) {
+    if (typeof receipt[key] !== "string" || !receipt[key]) invalid(`AAB build receipt ${key} is invalid`);
+  }
+  if (!Number.isSafeInteger(receipt.versionCode) || Number(receipt.versionCode) < 1) {
+    invalid("AAB build receipt versionCode is invalid");
+  }
+  if (!Number.isSafeInteger(receipt.targetSdk) || Number(receipt.targetSdk) < 35) {
+    invalid("AAB build receipt targetSdk is invalid");
+  }
+  if (receipt.pageAlignment !== "PAGE_ALIGNMENT_16K" || receipt.elfLoadAlignment16K !== true || receipt.debuggable !== false) {
+    invalid("AAB is not a non-debuggable 16 KB-aligned release build");
+  }
+  if (!Number.isFinite(Date.parse(String(receipt.builtAt)))) invalid("AAB build receipt builtAt is invalid");
+  if (!isSha256(String(receipt.artifactSha256)) || !isSha256(String(receipt.contractSha256))) {
+    invalid("AAB build receipt digest is invalid");
+  }
+  return receipt as unknown as GamesFactoryAabReceipt;
+}
+
+function playCandidateReceipt(
+  value: unknown,
+  qualificationSha256: string,
+  buildReceipt: GamesFactoryAabReceipt,
+): GamesFactoryPlayCandidateReceipt {
+  const state = object(value, "release qualification is not an object");
+  const contract = object(state.automationContract, "release qualification automationContract is missing");
+  const candidate = object(state.candidate, "release qualification candidate is missing");
+  const evidence = object(state.evidence, "release qualification evidence is missing");
+  const candidateReview = object(evidence.candidateReview, "release qualification candidate review is missing");
+  const external = object(state.external, "release qualification external state is missing");
+  const playBootstrap = object(external.playBootstrap, "release qualification Play bootstrap is missing");
+  const allowedStates = new Set([
+    "CANDIDATE_QUALIFIED", "INTERNAL_DRAFT_PREPARED", "INTERNAL_QUALIFIED",
+    "CLOSED_TEST_PREPARED", "CLOSED_TEST_STARTED",
+  ]);
+  const allowedActions = Array.isArray(contract.allowedActions) ? contract.allowedActions : [];
+  const allowedTracks = Array.isArray(contract.allowedTracks) ? contract.allowedTracks : [];
+  if (
+    state.schemaVersion !== 2 || state.game !== buildReceipt.game ||
+    state.versionName !== buildReceipt.versionName || state.versionCode !== buildReceipt.versionCode ||
+    typeof state.state !== "string" || !allowedStates.has(state.state) ||
+    contract.active !== true || contract.package !== buildReceipt.package ||
+    contract.authorizedThrough !== "CLOSED_TEST_STARTED" ||
+    !allowedActions.includes("start_closed_test") || !allowedTracks.includes("alpha") ||
+    candidate.sourceSha256 !== buildReceipt.sourceSha256 || candidate.artifactSha256 !== buildReceipt.artifactSha256 ||
+    candidate.reproducible !== true || !isSha256(String(candidate.runtimeReceiptSha256 ?? "")) ||
+    !isSha256(String(candidate.runtimeContractSha256 ?? "")) ||
+    !isSha256(String(candidateReview.sha256 ?? "")) ||
+    playBootstrap.status !== "recorded" || playBootstrap.contractSha256 !== buildReceipt.contractSha256 ||
+    playBootstrap.appSigningStatus !== "active" ||
+    typeof contract.testerGroup !== "string" || !contract.testerGroup
+  ) {
+    invalid("release qualification does not authorize this exact AAB for the alpha closed track");
+  }
+  return {
+    schemaVersion: 1,
+    kind: "games-factory-google-play-candidate",
+    buildReceipt,
+    qualification: state,
+    qualificationSha256,
+  };
+}
+
 export async function loadGamesFactoryRelease(input: string): Promise<PreparedRelease> {
   const requested = resolve(input);
   const requestedInfo = await lstat(requested).catch(() => invalid(`release directory does not exist: ${input}`));
@@ -106,13 +189,15 @@ export async function loadGamesFactoryRelease(input: string): Promise<PreparedRe
 
   const webPath = await optionalFile(directory, "web/web-release.tar.gz");
   const apkPath = await optionalFile(directory, "android/app-debug.apk");
-  if (!webPath && !apkPath) invalid("release directory contains neither a web archive nor a debug APK");
+  const aabPath = await optionalFile(directory, "android-bundle/app-release.aab");
+  if (!webPath && !apkPath && !aabPath) invalid("release directory contains no supported artifact");
 
   let version: string | undefined;
   let versionCode: number | undefined;
   let builtAt = 0;
   let web: PreparedArtifact | undefined;
   let apk: PreparedRelease["apk"];
+  let aab: PreparedRelease["aab"];
 
   if (webPath) {
     validateWebArchive(webPath);
@@ -149,6 +234,42 @@ export async function loadGamesFactoryRelease(input: string): Promise<PreparedRe
     apk = { path: apkPath, sha256, size: info.size, receipt };
   }
 
+  if (aabPath) {
+    const receiptPath = await optionalFile(directory, "android-bundle/app-release.aab.receipt.json");
+    if (!receiptPath) invalid("signed AAB receipt is missing: android-bundle/app-release.aab.receipt.json");
+    let rawReceipt: unknown;
+    try {
+      rawReceipt = JSON.parse(await readFile(receiptPath, "utf8"));
+    } catch {
+      invalid("AAB build receipt is not valid JSON");
+    }
+    const buildReceipt = aabReceipt(rawReceipt);
+    const [sha256, info] = await Promise.all([sha256File(aabPath), stat(aabPath)]);
+    await verifySidecar(aabPath, sha256);
+    if (buildReceipt.game !== game || buildReceipt.sourceSha256 !== sourceSha256) {
+      invalid("AAB build receipt does not match the release directory identity");
+    }
+    if (buildReceipt.artifactSha256 !== sha256) invalid("AAB build receipt checksum does not match app-release.aab");
+    if (buildReceipt.package !== packageName) invalid("AAB build receipt package does not match game.yaml");
+    if (version && (buildReceipt.versionName !== version || buildReceipt.versionCode !== versionCode)) {
+      invalid("web, APK, and AAB artifacts do not have the same version and build number");
+    }
+    const qualificationPath = await optionalFile(repository, `games/${game}/docs/releases/${buildReceipt.versionName}/release-state.json`);
+    if (!qualificationPath) invalid("release qualification is missing for the signed AAB");
+    let rawQualification: unknown;
+    try {
+      rawQualification = JSON.parse(await readFile(qualificationPath, "utf8"));
+    } catch {
+      invalid("release qualification is not valid JSON");
+    }
+    const qualificationSha256 = createHash("sha256").update(JSON.stringify(rawQualification)).digest("hex");
+    const receipt = playCandidateReceipt(rawQualification, qualificationSha256, buildReceipt);
+    version = buildReceipt.versionName;
+    versionCode = buildReceipt.versionCode;
+    builtAt = Math.max(builtAt, Date.parse(buildReceipt.builtAt));
+    aab = { path: aabPath, sha256, size: info.size, receipt };
+  }
+
   if (!version || versionCode === undefined || !Number.isFinite(builtAt)) invalid("release version metadata is incomplete");
   const builtAtIso = new Date(builtAt).toISOString();
   const declaration: BuildDeclaration = {
@@ -158,5 +279,5 @@ export async function loadGamesFactoryRelease(input: string): Promise<PreparedRe
     builtAt: builtAtIso,
     game: { name, status, packageName },
   };
-  return { directory, repository, game, sourceSha256, version, versionCode, builtAt: builtAtIso, declaration, web, apk };
+  return { directory, repository, game, sourceSha256, version, versionCode, builtAt: builtAtIso, declaration, web, apk, aab };
 }

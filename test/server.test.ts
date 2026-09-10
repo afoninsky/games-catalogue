@@ -32,7 +32,13 @@ beforeAll(async () => {
   const tar = Bun.spawnSync(["tar", "-czf", archive, "-C", join(root, "web-source"), "web"], { stderr: "pipe" });
   if (tar.exitCode !== 0) throw new Error(tar.stderr.toString());
   await store.publishWeb("test-game", source, { path: archive, sha256: await sha256File(archive), size: Bun.file(archive).size });
-  fetchApp = await createApp({ dataRoot: data, store, writeToken: token });
+  fetchApp = await createApp({
+    dataRoot: data,
+    store,
+    writeToken: token,
+    automationToken: "test-automation-token",
+    playPublisher: { async dispatch() {} },
+  });
 });
 
 afterAll(async () => rm(root, { recursive: true, force: true }));

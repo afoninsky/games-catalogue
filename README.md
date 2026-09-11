@@ -327,10 +327,10 @@ another TLS-terminating proxy.
 `k8s/ingress.yaml` continues to expose the NAS-hosted container at
 <https://games.internal.afoninsky.xyz>. It disables request buffering and allows
 request bodies up to 512 MiB so web and APK uploads can stream to catalogue
-storage. The ingress remains limited to the trusted LAN range.
+storage. The ingress remains limited to the trusted LAN and k3s pod ranges.
 
 ```sh
-kubectl apply --server-side -f k8s/ingress.yaml
+kubectl apply --server-side --field-manager=games-factory -f k8s/ingress.yaml
 ```
 
 ## Verification
